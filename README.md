@@ -61,80 +61,34 @@ The original `GET /whois?domain=<target>` is also still supported for
 backward compatibility. The handler auto-detects the target type and
 dispatches to the same internal pipeline as the typed routes.
 
-#### Example: domain source (`/whois/domain/hostever.com`)
+#### Example: domain source (`/whois/domain/example.com`)
 
 ```bash
-$ curl -s 'http://localhost:8080/whois/domain/hostever.com' | jq 'del(.raw)'
+$ curl -s 'http://localhost:8080/whois/domain/example.com' | jq 'del(.raw)'
 {
-  "domain": "hostever.com",
+  "domain": "example.com",
   "source": "whois",
   "cached": false,
-  "queried_at": "2026-06-28T12:41:34Z",
+  "queried_at": "2026-07-01T04:45:02.20914099Z",
   "info": {
-    "domain_name": "hostever.com",
-    "host_ip": "172.67.135.119 (54ms)",
-    "registrar": "Purple IT Ltd",
-    "service_provider": "CodeforHost Inc",
-    "registered_on": "2007-02-06T08:27:03Z",
-    "age": "19.4 Years",
-    "expires_on": "2035-01-18T08:07:30Z",
-    "updated_on": "2025-05-13T11:50:16Z",
-    "status": ["clientTransferProhibited"],
-    "name_servers": ["miles.ns.cloudflare.com", "zita.ns.cloudflare.com"],
-    "site_view": "https://image.thum.io/get/width/300/crop/600/hostever.com"
-  },
-  "registrant": {
-    "name": "Domain Admin",
-    "organization": "CodeforHost Inc",
-    "street": "8th Floor, KA-181/3, Baitul View Holding, Bottola",
-    "city": "Khilkhet",
-    "state": "Dhaka",
-    "postal_code": "1229",
-    "country": "BD",
-    "phone": "+880.1866668855",
-    "email": "support@codeforhost.com"
-  },
-  "admin": { ... },
-  "technical": { ... }
-}
-```
-
-#### Example: WHOIS source
-
-```bash
-$ curl -s 'http://localhost:8080/whois?domain=hostever.com' | jq 'del(.raw)'
-{
-  "domain": "hostever.com",
-  "source": "whois",
-  "cached": false,
-  "queried_at": "2026-06-28T12:41:34Z",
-  "info": {
-    "domain_name": "hostever.com",
-    "host_ip": "172.67.135.119 (54ms)",
-    "registrar": "Purple IT Ltd",
-    "service_provider": "CodeforHost Inc",
-    "registered_on": "2007-02-06T08:27:03Z",
-    "age": "19.4 Years",
-    "expires_on": "2035-01-18T08:07:30Z",
-    "updated_on": "2025-05-13T11:50:16Z",
-    "status": ["clientTransferProhibited"],
-    "name_servers": ["miles.ns.cloudflare.com", "zita.ns.cloudflare.com"],
-    "site_view": "https://image.thum.io/get/width/300/crop/600/hostever.com"
-  },
-  "registrant": {
-    "name": "Domain Admin",
-    "organization": "CodeforHost Inc",
-    "street": "8th Floor, KA-181/3, Baitul View Holding, Bottola",
-    "city": "Khilkhet",
-    "state": "Dhaka",
-    "postal_code": "1229",
-    "country": "BD",
-    "phone": "+880.1866668855",
-    "email": "support@codeforhost.com"
-  },
-  "admin": { ... },
-  "technical": { ... }
-}
+    "domain_name": "example.com",
+    "host_ip": "172.66.147.243 (57ms)",
+    "registrar": "RESERVED-Internet Assigned Numbers Authority",
+    "registered_on": "1995-08-14T04:00:00Z",
+    "age": "30.9 Years",
+    "expires_on": "2026-08-13T04:00:00Z",
+    "updated_on": "2026-01-16T18:26:50Z",
+    "status": [
+      "clientDeleteProhibited",
+      "clientTransferProhibited",
+      "clientUpdateProhibited"
+    ],
+    "name_servers": [
+      "elliott.ns.cloudflare.com",
+      "hera.ns.cloudflare.com"
+    ],
+    "site_view": "https://image.thum.io/get/width/300/crop/600/example.com"
+  }
 ```
 
 Field notes:
@@ -359,7 +313,7 @@ is required.
 - [RFC 7483 — JSON Responses for the Registration Data Access Protocol (RDAP)](https://datatracker.ietf.org/doc/html/rfc7483)
 
 
-// Command go-whois-server exposes a small HTTP API for WHOIS lookups across
+<!-- // Command go-whois-server exposes a small HTTP API for WHOIS lookups across
 // any TLD, IP range, or ASN.
 //
 // Configuration is via flags or matching WHOIS_* environment variables:
@@ -375,4 +329,4 @@ is required.
 //	go run . -addr :8080
 //	curl 'http://localhost:8080/whois/domain/example.com'
 //	curl 'http://localhost:8080/whois/ip/1.1.1.1'
-//	curl 'http://localhost:8080/whois/as/AS15169'
+//	curl 'http://localhost:8080/whois/as/AS15169' -->
