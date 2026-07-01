@@ -71,6 +71,7 @@ type fakeService struct {
 	respond func(ctx context.Context, target string, wantParsed bool) (*CachedResult, bool, error)
 	ipFn    func(ctx context.Context, target string, wantParsed bool) (*CachedResult, bool, error)
 	asFn    func(ctx context.Context, target string, wantParsed bool) (*CachedResult, bool, error)
+	reloadFn func(ctx context.Context, target string, wantParsed bool) (*CachedResult, error)
 	calls   atomic.Int32
 	lastWantParsed atomic.Bool
 }
@@ -93,6 +94,17 @@ func (f *fakeService) LookupAutnum(ctx context.Context, target string, wantParse
 		return nil, false, fmt.Errorf("fakeService: LookupAutnum not configured")
 	}
 	return f.asFn(ctx, target, wantParsed)
+}
+
+func (f *fakeService) Reload(ctx context.Context, target string, wantParsed bool) (*CachedResult, error) {
+	if f.reloadFn != nil {
+		return f.reloadFn(ctx, target, wantParsed)
+	}
+	if f.respond != nil {
+		res, _, err := f.respond(ctx, target, wantParsed)
+		return res, err
+	}
+	return nil, fmt.Errorf("fakeService: Reload not configured")
 }
 
 func newTestHandlers(t *testing.T, svc LookupService) (*Handlers, *http.ServeMux) {
@@ -122,6 +134,130 @@ func TestHealth(t *testing.T) {
 	}
 	if body["status"] != "ok" {
 		t.Fatalf("body = %v, want status=ok", body)
+	}
+}
+
+func TestReloadCache_OK(t *testing.T) {
+	svc := &fakeService{reloadFn: func(_ context.Context, target string, wantParsed bool) (*CachedResult, error) {
+		if target != "example.com" {
+			t.Fatalf("target = %q, want example.com", target)
+		}
+		if !wantParsed {
+			t.Fatal("wantParsed = false, want true")
+		}
+		return &CachedResult{
+			Raw:    "Domain Name: EXAMPLE.COM\n",
+			Parsed: &whoisparser.WhoisInfo{Domain: &whoisparser.Domain{Name: "example", Extension: "com"}},
+			Source: view.SourceWHOIS,
+		}, nil
+	}}
+	h := &Handlers{
+		Service:           svc,
+		Logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ReloadMinInterval: 30 * time.Minute,
+	}
+	mux := http.NewServeMux()
+	h.Routes(mux)
+
+	req := httptest.NewRequest(http.MethodPost, "/cache/reload?domain=example.com", nil)
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", rr.Code, rr.Body.String())
+	}
+	var body struct {
+		Reloaded bool `json:"reloaded"`
+		Result   *struct {
+			Domain string `json:"domain"`
+			Cached bool   `json:"cached"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if !body.Reloaded {
+		t.Fatal("reloaded = false, want true")
+	}
+	if body.Result == nil {
+		t.Fatal("result is nil")
+	}
+	if body.Result.Domain != "example.com" {
+		t.Fatalf("result.domain = %q, want example.com", body.Result.Domain)
+	}
+	if body.Result.Cached {
+		t.Fatal("result.cached = true, want false")
+	}
+}
+
+func TestReloadCache_MissingDomain(t *testing.T) {
+	_, mux := newTestHandlers(t, &fakeService{reloadFn: func(context.Context, string, bool) (*CachedResult, error) {
+		t.Fatal("reload should not be called")
+		return nil, nil
+	}})
+
+	req := httptest.NewRequest(http.MethodPost, "/cache/reload", nil)
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body = %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestReloadCache_RejectsNonDomainTarget(t *testing.T) {
+	_, mux := newTestHandlers(t, &fakeService{reloadFn: func(context.Context, string, bool) (*CachedResult, error) {
+		t.Fatal("reload should not be called")
+		return nil, nil
+	}})
+
+	req := httptest.NewRequest(http.MethodPost, "/cache/reload?domain=1.1.1.1", nil)
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body = %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestReloadCache_Cooldown(t *testing.T) {
+	svc := &fakeService{reloadFn: func(context.Context, string, bool) (*CachedResult, error) {
+		return &CachedResult{
+			Raw:    "Domain Name: EXAMPLE.COM\n",
+			Parsed: &whoisparser.WhoisInfo{Domain: &whoisparser.Domain{Name: "example", Extension: "com"}},
+			Source: view.SourceWHOIS,
+		}, nil
+	}}
+	h := &Handlers{
+		Service:           svc,
+		Logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ReloadMinInterval: time.Hour,
+	}
+	mux := http.NewServeMux()
+	h.Routes(mux)
+
+	req1 := httptest.NewRequest(http.MethodPost, "/cache/reload?domain=example.com", nil)
+	rr1 := httptest.NewRecorder()
+	mux.ServeHTTP(rr1, req1)
+	if rr1.Code != http.StatusOK {
+		t.Fatalf("first status = %d, want 200; body = %s", rr1.Code, rr1.Body.String())
+	}
+
+	req2 := httptest.NewRequest(http.MethodPost, "/cache/reload?domain=example.com", nil)
+	rr2 := httptest.NewRecorder()
+	mux.ServeHTTP(rr2, req2)
+	if rr2.Code != http.StatusTooManyRequests {
+		t.Fatalf("second status = %d, want 429; body = %s", rr2.Code, rr2.Body.String())
+	}
+	if rr2.Header().Get("Retry-After") == "" {
+		t.Fatal("Retry-After header is empty")
+	}
+	var body map[string]any
+	if err := json.NewDecoder(rr2.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body["error"] != "reload is on cooldown" {
+		t.Fatalf("error = %v, want reload is on cooldown", body["error"])
 	}
 }
 
@@ -361,6 +497,13 @@ func TestWhois_UpstreamError(t *testing.T) {
 	if rr.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502; body = %s", rr.Code, rr.Body.String())
 	}
+	var body map[string]string
+	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body["error"] != "upstream lookup failed" {
+		t.Fatalf("error = %q, want %q", body["error"], "upstream lookup failed")
+	}
 }
 
 func TestWhois_DeadlineExceeded(t *testing.T) {
@@ -545,24 +688,32 @@ func TestWhoisService_RDAPNotFound(t *testing.T) {
 	}
 }
 
-// TestWhoisService_NonFallbackError verifies that non-ErrWhoisServerNotFound
-// errors from WHOIS do NOT trigger RDAP (avoids retrying on transient
-// network failures).
-func TestWhoisService_NonFallbackError(t *testing.T) {
+// TestWhoisService_FallsBackToRDAP_OnTransportError verifies that WHOIS
+// transport/DNS errors trigger RDAP fallback for domain targets.
+func TestWhoisService_FallsBackToRDAP_OnTransportError(t *testing.T) {
 	fl := &fakeWhoisLooker{respond: func(context.Context, string) (string, error) {
-		return "", errors.New("connection refused")
+		return "", errors.New("whois: connect to whois server failed: dial tcp: lookup whois.spaceship.com on 8.8.8.8:53: no such host")
 	}}
-	rl := &fakeRDAPLooker{respond: func(context.Context, string) (*rdap.Domain, string, error) {
-		t.Fatal("RDAP should not be called for non-fallback errors")
-		return nil, "", nil
+	rl := &fakeRDAPLooker{respond: func(_ context.Context, target string) (*rdap.Domain, string, error) {
+		if target != "ogitor.com" {
+			t.Errorf("RDAP target = %q, want ogitor.com", target)
+		}
+		var d rdap.Domain
+		if err := json.Unmarshal([]byte(`{"ldhName":"ogitor.com","status":["active"]}`), &d); err != nil {
+			t.Fatal(err)
+		}
+		return &d, `{"ldhName":"ogitor.com","status":["active"]}`, nil
 	}}
 	svc := NewLookupService(fl, rl, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	_, _, err := svc.Lookup(context.Background(), "example.com", true)
-	if err == nil || !strings.Contains(err.Error(), "connection refused") {
-		t.Fatalf("err = %v, want connection-refused error", err)
+	res, _, err := svc.Lookup(context.Background(), "ogitor.com", true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if rl.calls.Load() != 0 {
-		t.Errorf("rdap calls = %d, want 0 (WHOIS error wasn't fallback-eligible)", rl.calls.Load())
+	if res.Source != view.SourceRDAP {
+		t.Fatalf("Source = %q, want %q", res.Source, view.SourceRDAP)
+	}
+	if rl.calls.Load() != 1 {
+		t.Errorf("rdap calls = %d, want 1", rl.calls.Load())
 	}
 }
 

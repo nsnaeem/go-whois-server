@@ -22,14 +22,27 @@ go build -o go-whois-server .
 ### Configuration
 
 All settings can be set via flags or matching environment variables.
+The server also auto-loads a local `.env` file (if present) before parsing
+flags. Existing process environment variables still take precedence.
 
 | Flag | Env var | Default | Description |
 |---|---|---|---|
 | `-addr` | `WHOIS_ADDR` | `:8080` | HTTP listen address |
 | `-timeout` | `WHOIS_TIMEOUT` | `10s` | Upstream timeout (shared by WHOIS and RDAP) |
 | `-cache-ttl` | `WHOIS_CACHE_TTL` | `15m` | TTL for cached responses |
+| `-reload-min-interval` | `WHOIS_RELOAD_MIN_INTERVAL` | `30m` | Minimum interval between forced reloads per domain |
 | `-allow` | `WHOIS_ALLOW` | _(empty)_ | Comma-separated allow-list of IPs / CIDRs for `/whois` (see [Access control](#access-control)) |
 | `-disable-cache` | _(flag only)_ | `false` | Disable the in-memory cache |
+
+Example `.env`:
+
+```env
+WHOIS_ADDR=:8080
+WHOIS_TIMEOUT=10s
+WHOIS_CACHE_TTL=24h
+WHOIS_RELOAD_MIN_INTERVAL=30m
+WHOIS_ALLOW=
+```
 
 ## API
 
@@ -40,6 +53,32 @@ Liveness check.
 ```bash
 $ curl -s http://localhost:8080/healthz
 {"status":"ok"}
+```
+
+### `POST /cache/reload?domain=<name>`
+
+Forces a fresh upstream lookup for a domain and updates the in-memory cache
+immediately, instead of waiting for `cache-ttl` expiry.
+
+- Supports domain targets only.
+- Enforces a per-domain cooldown using `-reload-min-interval` (default `30m`).
+- Returns `429` with `Retry-After` when called too soon for the same domain.
+
+```bash
+$ curl -s -X POST 'http://localhost:8080/cache/reload?domain=example.com' | jq
+{
+  "reloaded": true,
+  "result": {
+    "domain": "example.com",
+    "source": "whois",
+    "cached": false,
+    "queried_at": "2026-07-01T00:00:00Z",
+    "raw": "...",
+    "info": {
+      "domain_name": "example.com"
+    }
+  }
+}
 ```
 
 ### Path-based lookup routes
@@ -189,6 +228,7 @@ $ curl -s 'http://localhost:8080/whois?domain=iana.info&format=raw'
 | `400` | Missing/empty `domain`, or target over 253 characters |
 | `403` | Client IP not in the `-allow` list (only when allow-list is configured) |
 | `404` | Both WHOIS and RDAP confirm the domain is not registered |
+| `429` | Reload request is on cooldown (`POST /cache/reload`) |
 | `502` | Upstream transport failure (network error, no server found, etc.) |
 | `504` | Upstream lookup timed out or client disconnected |
 

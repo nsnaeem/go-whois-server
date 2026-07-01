@@ -12,10 +12,10 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	whoisparser "github.com/likexian/whois-parser"
-	whoislib "github.com/likexian/whois"
 	"github.com/openrdap/rdap"
 
 	"go-whois-server/internal/cache"
@@ -40,6 +40,7 @@ type LookupService interface {
 	Lookup(ctx context.Context, target string, wantParsed bool) (*CachedResult, bool, error)
 	LookupIP(ctx context.Context, target string, wantParsed bool) (*CachedResult, bool, error)
 	LookupAutnum(ctx context.Context, target string, wantParsed bool) (*CachedResult, bool, error)
+	Reload(ctx context.Context, target string, wantParsed bool) (*CachedResult, error)
 }
 
 type whoisService struct {
@@ -100,6 +101,19 @@ func (s *whoisService) LookupAutnum(ctx context.Context, target string, wantPars
 	)
 }
 
+// Reload bypasses the cache for domain targets, refreshes from upstream,
+// then stores the fresh value back into cache.
+func (s *whoisService) Reload(ctx context.Context, target string, wantParsed bool) (*CachedResult, error) {
+	res, err := s.lookupDomain(ctx, target, wantParsed)
+	if err != nil {
+		return nil, err
+	}
+	if s.cache != nil {
+		s.cache.Set("domain:"+normaliseKey(target), res)
+	}
+	return res, nil
+}
+
 // lookupWithKey is the shared cache+compute machinery. The compute
 // callback returns the fresh upstream result.
 func (s *whoisService) lookupWithKey(ctx context.Context, key, target string, wantParsed bool, compute func(context.Context) (*CachedResult, error)) (*CachedResult, bool, error) {
@@ -124,24 +138,25 @@ func (s *whoisService) lookupWithKey(ctx context.Context, key, target string, wa
 }
 
 // lookupDomain fetches a domain-shaped response. WHOIS first; RDAP on
-// ErrWhoisServerNotFound.
+// missing-whois-server or recoverable WHOIS transport failures.
 func (s *whoisService) lookupDomain(ctx context.Context, target string, wantParsed bool) (*CachedResult, error) {
 	if s.looker != nil {
 		res, err := s.lookupWHOIS(ctx, target, wantParsed)
 		if err == nil {
 			return res, nil
 		}
-		if !whoispkg.IsNoWhoisServer(err) || s.rdapLooker == nil {
+		whoisErr := err
+		if !shouldFallbackToRDAP(err) || s.rdapLooker == nil {
 			return nil, err
 		}
-		s.logger.Debug("whois has no server; falling back to RDAP", "target", target)
+		s.logger.Debug("whois lookup failed; falling back to RDAP", "target", target, "err", err)
 		if res, err := s.lookupRDAPDomain(ctx, target); err == nil {
 			return res, nil
 		} else if whoispkg.IsNotFound(err) {
 			return nil, err
 		} else {
 			s.logger.Debug("rdap fallback also failed", "target", target, "err", err)
-			return nil, whoislib.ErrWhoisServerNotFound
+			return nil, whoisErr
 		}
 	}
 	if s.rdapLooker == nil {
@@ -233,10 +248,40 @@ func normaliseKey(target string) string {
 	return strings.ToLower(strings.TrimSpace(target))
 }
 
+// shouldFallbackToRDAP reports whether a domain WHOIS error is likely
+// recoverable through RDAP.
+func shouldFallbackToRDAP(err error) bool {
+	if err == nil {
+		return false
+	}
+	if whoispkg.IsNoWhoisServer(err) {
+		return true
+	}
+
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return true
+	}
+
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connect to whois server failed") ||
+		strings.Contains(msg, "lookup ") && strings.Contains(msg, " no such host") ||
+		strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "i/o timeout")
+}
+
 type Handlers struct {
-	Service LookupService
-	Logger  *slog.Logger
-	Allow   *iprange.Set // nil = no restriction
+	Service           LookupService
+	Logger            *slog.Logger
+	Allow             *iprange.Set // nil = no restriction
+	ReloadMinInterval time.Duration
+
+	reloadMu       sync.Mutex
+	lastReloadByKey map[string]time.Time
 }
 
 func (h *Handlers) Routes(mux *http.ServeMux) {
@@ -245,6 +290,7 @@ func (h *Handlers) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /whois/ip/{ip}", h.allowlist(http.HandlerFunc(h.IP)))
 	mux.Handle("GET /whois/as/{as}", h.allowlist(http.HandlerFunc(h.ASN)))
 	mux.Handle("GET /whois", h.allowlist(http.HandlerFunc(h.LegacyDispatch)))
+	mux.Handle("POST /cache/reload", h.allowlist(http.HandlerFunc(h.ReloadCache)))
 }
 
 func (h *Handlers) allowlist(next http.Handler) http.Handler {
@@ -330,6 +376,80 @@ func (h *Handlers) LegacyDispatch(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusBadRequest, "could not classify target as domain, IP, or ASN")
 	}
+}
+
+// ReloadCache forces a fresh upstream lookup for a domain and updates cache.
+// It accepts ?domain=<name> (and ?target=<name> as an alias).
+func (h *Handlers) ReloadCache(w http.ResponseWriter, r *http.Request) {
+	target := strings.TrimSpace(r.URL.Query().Get("domain"))
+	if target == "" {
+		target = strings.TrimSpace(r.URL.Query().Get("target"))
+	}
+	if target == "" {
+		writeError(w, http.StatusBadRequest, "missing required query param: domain")
+		return
+	}
+	if !rdappkg.IsDomainTarget(target) {
+		writeError(w, http.StatusBadRequest, "reload supports domain targets only")
+		return
+	}
+	if err := whoispkg.Validate(target); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if ok, wait := h.checkAndReserveReload(normaliseKey(target)); !ok {
+		retryAfter := int(wait.Round(time.Second) / time.Second)
+		if retryAfter < 1 {
+			retryAfter = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{
+			"error":               "reload is on cooldown",
+			"retry_after_seconds": retryAfter,
+		})
+		return
+	}
+
+	res, err := h.Service.Reload(r.Context(), target, true)
+	if err != nil {
+		h.handleLookupErr(w, target, err)
+		return
+	}
+
+	host := dnslookup.Host(r.Context(), target)
+	v := view.Build(view.Input{
+		Raw:       res.Raw,
+		Source:    res.Source,
+		Parsed:    res.Parsed,
+		RDAP:      res.RDAP,
+		DNSHost:   host,
+		Cached:    false,
+		QueriedAt: time.Now().UTC(),
+	}, target)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"reloaded": true,
+		"result":   v,
+	})
+}
+
+func (h *Handlers) checkAndReserveReload(key string) (bool, time.Duration) {
+	if h.ReloadMinInterval <= 0 {
+		return true, 0
+	}
+	now := time.Now()
+	h.reloadMu.Lock()
+	defer h.reloadMu.Unlock()
+	if h.lastReloadByKey == nil {
+		h.lastReloadByKey = make(map[string]time.Time)
+	}
+	if last, ok := h.lastReloadByKey[key]; ok {
+		if elapsed := now.Sub(last); elapsed < h.ReloadMinInterval {
+			return false, h.ReloadMinInterval - elapsed
+		}
+	}
+	h.lastReloadByKey[key] = now
+	return true, 0
 }
 
 // serveDomain runs the domain lookup and renders the JSON view.
@@ -449,7 +569,7 @@ func (h *Handlers) handleLookupErr(w http.ResponseWriter, target string, err err
 		writeError(w, http.StatusNotFound, "not found")
 	default:
 		h.Logger.Error("whois lookup failed", "target", target, "err", err)
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("upstream lookup failed: %v", err))
+		writeError(w, http.StatusBadGateway, "upstream lookup failed")
 	}
 }
 

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,9 +29,12 @@ func Start() {
 }
 
 func run() error {
+	loadDotEnv(".env")
+
 	addr := flag.String("addr", envOr("WHOIS_ADDR", ":8080"), "HTTP listen address")
 	timeout := flag.Duration("timeout", envDuration("WHOIS_TIMEOUT", 10*time.Second), "upstream WHOIS timeout")
 	cacheTTL := flag.Duration("cache-ttl", envDuration("WHOIS_CACHE_TTL", 15*time.Minute), "TTL for cached WHOIS responses")
+	reloadMinInterval := flag.Duration("reload-min-interval", envDuration("WHOIS_RELOAD_MIN_INTERVAL", 30*time.Minute), "minimum interval between forced reloads per domain")
 	allowSpec := flag.String("allow", envOr("WHOIS_ALLOW", ""), "comma-separated allow-list of IPs or CIDRs for /whois (empty = no restriction)")
 	disableCache := flag.Bool("disable-cache", false, "disable the in-memory cache")
 	flag.Parse()
@@ -60,7 +65,12 @@ func run() error {
 		logger.Info("allow-list enabled", "entries", allow.Size())
 	}
 
-	handlers := &server.Handlers{Service: svc, Logger: logger, Allow: allow}
+	handlers := &server.Handlers{
+		Service:           svc,
+		Logger:            logger,
+		Allow:             allow,
+		ReloadMinInterval: *reloadMinInterval,
+	}
 
 	mux := http.NewServeMux()
 	handlers.Routes(mux)
@@ -119,4 +129,43 @@ func envDuration(key string, def time.Duration) time.Duration {
 		fmt.Fprintf(os.Stderr, "warning: invalid %s=%q, falling back to %s\n", key, v, def)
 	}
 	return def
+}
+
+// loadDotEnv loads KEY=VALUE pairs from path into process environment.
+// Existing environment variables are not overridden.
+func loadDotEnv(path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		line := strings.TrimSpace(s.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "export ") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 {
+			if (v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'') {
+				v = v[1 : len(v)-1]
+			}
+		}
+		if _, exists := os.LookupEnv(k); exists {
+			continue
+		}
+		_ = os.Setenv(k, v)
+	}
 }

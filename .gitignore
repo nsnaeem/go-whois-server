@@ -3,3 +3,4 @@ web/
 nohup.*
 .env
 *.log
+api_doc
