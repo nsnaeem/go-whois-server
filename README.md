@@ -1,0 +1,378 @@
+# go-whois-server
+
+A small HTTP API server that performs lookups for any TLD, IPv4/IPv6
+address, or ASN. It tries WHOIS first and falls back to RDAP for
+RDAP-only TLDs (e.g. `.info`, `.app`, `.dev`). Returns the raw upstream
+response plus a structured parsed view, with an in-memory TTL cache to
+keep upstream servers happy.
+
+Built on top of:
+
+- [github.com/likexian/whois](https://pkg.go.dev/github.com/likexian/whois) — WHOIS transport with referral-based server discovery
+- [github.com/likexian/whois-parser](https://pkg.go.dev/github.com/likexian/whois-parser) — WHOIS text → structured fields
+- [github.com/openrdap/rdap](https://pkg.go.dev/github.com/openrdap/rdap) — RDAP transport with IANA bootstrap
+
+## Build and run
+
+```bash
+go build -o go-whois-server .
+./go-whois-server -addr :8080
+```
+
+### Configuration
+
+All settings can be set via flags or matching environment variables.
+
+| Flag | Env var | Default | Description |
+|---|---|---|---|
+| `-addr` | `WHOIS_ADDR` | `:8080` | HTTP listen address |
+| `-timeout` | `WHOIS_TIMEOUT` | `10s` | Upstream timeout (shared by WHOIS and RDAP) |
+| `-cache-ttl` | `WHOIS_CACHE_TTL` | `15m` | TTL for cached responses |
+| `-allow` | `WHOIS_ALLOW` | _(empty)_ | Comma-separated allow-list of IPs / CIDRs for `/whois` (see [Access control](#access-control)) |
+| `-disable-cache` | _(flag only)_ | `false` | Disable the in-memory cache |
+
+## API
+
+### `GET /healthz`
+
+Liveness check.
+
+```bash
+$ curl -s http://localhost:8080/healthz
+{"status":"ok"}
+```
+
+### Path-based lookup routes
+
+The service exposes three typed paths. Each returns a curated JSON view
+shaped for its target type. Every field is `omitempty` — fields are
+absent when the upstream didn't provide them.
+
+| Path | Example | Returns |
+|---|---|---|
+| `GET /whois/domain/{name}` | `/whois/domain/example.com` | Domain-shaped view (`info`/`registrant`/`admin`/`technical`) |
+| `GET /whois/ip/{addr}` | `/whois/ip/1.1.1.1` | IP-shaped view |
+| `GET /whois/as/{asn}` | `/whois/as/AS15169` | ASN-shaped view |
+
+All three accept an optional `?format=raw` to return the verbatim
+upstream response (WHOIS text or RDAP JSON) as `text/plain`.
+
+The original `GET /whois?domain=<target>` is also still supported for
+backward compatibility. The handler auto-detects the target type and
+dispatches to the same internal pipeline as the typed routes.
+
+#### Example: domain source (`/whois/domain/hostever.com`)
+
+```bash
+$ curl -s 'http://localhost:8080/whois/domain/hostever.com' | jq 'del(.raw)'
+{
+  "domain": "hostever.com",
+  "source": "whois",
+  "cached": false,
+  "queried_at": "2026-06-28T12:41:34Z",
+  "info": {
+    "domain_name": "hostever.com",
+    "host_ip": "172.67.135.119 (54ms)",
+    "registrar": "Purple IT Ltd",
+    "service_provider": "CodeforHost Inc",
+    "registered_on": "2007-02-06T08:27:03Z",
+    "age": "19.4 Years",
+    "expires_on": "2035-01-18T08:07:30Z",
+    "updated_on": "2025-05-13T11:50:16Z",
+    "status": ["clientTransferProhibited"],
+    "name_servers": ["miles.ns.cloudflare.com", "zita.ns.cloudflare.com"],
+    "site_view": "https://image.thum.io/get/width/300/crop/600/hostever.com"
+  },
+  "registrant": {
+    "name": "Domain Admin",
+    "organization": "CodeforHost Inc",
+    "street": "8th Floor, KA-181/3, Baitul View Holding, Bottola",
+    "city": "Khilkhet",
+    "state": "Dhaka",
+    "postal_code": "1229",
+    "country": "BD",
+    "phone": "+880.1866668855",
+    "email": "support@codeforhost.com"
+  },
+  "admin": { ... },
+  "technical": { ... }
+}
+```
+
+#### Example: WHOIS source
+
+```bash
+$ curl -s 'http://localhost:8080/whois?domain=hostever.com' | jq 'del(.raw)'
+{
+  "domain": "hostever.com",
+  "source": "whois",
+  "cached": false,
+  "queried_at": "2026-06-28T12:41:34Z",
+  "info": {
+    "domain_name": "hostever.com",
+    "host_ip": "172.67.135.119 (54ms)",
+    "registrar": "Purple IT Ltd",
+    "service_provider": "CodeforHost Inc",
+    "registered_on": "2007-02-06T08:27:03Z",
+    "age": "19.4 Years",
+    "expires_on": "2035-01-18T08:07:30Z",
+    "updated_on": "2025-05-13T11:50:16Z",
+    "status": ["clientTransferProhibited"],
+    "name_servers": ["miles.ns.cloudflare.com", "zita.ns.cloudflare.com"],
+    "site_view": "https://image.thum.io/get/width/300/crop/600/hostever.com"
+  },
+  "registrant": {
+    "name": "Domain Admin",
+    "organization": "CodeforHost Inc",
+    "street": "8th Floor, KA-181/3, Baitul View Holding, Bottola",
+    "city": "Khilkhet",
+    "state": "Dhaka",
+    "postal_code": "1229",
+    "country": "BD",
+    "phone": "+880.1866668855",
+    "email": "support@codeforhost.com"
+  },
+  "admin": { ... },
+  "technical": { ... }
+}
+```
+
+Field notes:
+
+- **`host_ip`** — derived: the server resolves the domain's A/AAAA record (max 2s, IPv4 preferred when both exist). Empty for IP/ASN targets.
+- **`site_view`** — derived: a thumbnail URL composed as `https://image.thum.io/get/width/300/crop/600/<domain>`. Empty for IP/ASN targets.
+- **`age`** — derived: `time.Since(registered_on)` formatted as `"X.Y Years"`.
+- **`service_provider`** — falls back to `registrant.organization` when the upstream WHOIS doesn't break it out separately.
+- **`state`** — the WHOIS `Province` field is renamed for the public API.
+- **`raw`** — the upstream WHOIS text (or RDAP JSON) verbatim, for callers who want to parse it themselves.
+
+For RDAP sources (used as fallback for RDAP-only TLDs like `.info`,
+`.app`, `.dev`), dates come from the domain's `events` array
+(`registration` / `expiration` / `last changed`), and `registrant` /
+`admin` / `technical` come from `entities` filtered by role.
+
+#### Example: IP source (`/whois/ip/1.1.1.1`)
+
+```bash
+$ curl -s 'http://localhost:8080/whois/ip/1.1.1.1' | jq 'del(.raw)'
+{
+  "domain": "1.1.1.1",
+  "source": "rdap",
+  "cached": false,
+  "queried_at": "2026-06-28T13:37:36Z",
+  "info": {
+    "ip": "1.1.1.1",
+    "decimal": "16843009",
+    "hostname": "one.one.one.one.",
+    "route": "1.1.1.0/24",
+    "asn": "AS13335",
+    "isp": "APNICRANDNET Infrastructure Contact",
+    "organization": "APNIC Research and Development",
+    "country": "AU"
+  }
+}
+```
+
+Field notes:
+
+- **`ip`** — the query target echoed back.
+- **`decimal`** — IPv4 only, formatted as a uint32 decimal string (`1.1.1.1` → `16843009`). Empty for IPv6.
+- **`hostname`** — derived: reverse-DNS PTR lookup, capped at 2s. Empty when no PTR record exists.
+- **`route`** — RDAP `StartAddress`/`EndAddress` collapsed to a CIDR. IPv6 ranges that aren't already a CIDR fall back to the raw `lo - hi` form.
+- **`asn`** — extracted from RDAP `remarks[*].description` (some registries put the origin AS in a free-text remark like `"Routed globally by AS13335/Cloudflare"`).
+- **`isp`** / **`organization`** — pulled from RDAP entities (`registrant` role → organization, others → ISP).
+
+When RDAP isn't available the handler falls back to a regex parser
+(`internal/whoisparse`) over the raw WHOIS text. The parser recognises
+the common APNIC/RIPE/ARIN/AFRINIC/LACNIC shapes.
+
+#### Example: ASN source (`/whois/as/AS15169`)
+
+```bash
+$ curl -s 'http://localhost:8080/whois/as/AS15169' | jq 'del(.raw)'
+{
+  "domain": "AS15169",
+  "source": "rdap",
+  "cached": false,
+  "queried_at": "2026-06-28T13:39:56Z",
+  "info": {
+    "asn": "AS15169",
+    "isp": "GOOGLE",
+    "country": "US",
+    "city": "Mountain View",
+    "address": "1600 Amphitheatre Parkway",
+    "postal_zip": "94043"
+  }
+}
+```
+
+Both `15169` and `AS15169` are accepted; the response normalises to `AS15169`.
+
+For ASN responses that fall back to WHOIS, `city`/`address`/`postal_zip` come from ARIN's `City` / `Address` / `PostalCode` fields; RIPE's `address:` lines fill `address`.
+
+#### Example: raw response
+
+```bash
+$ curl -s 'http://localhost:8080/whois?domain=example.com&format=raw'
+Domain Name: EXAMPLE.COM
+   Registry Domain ID: 2336799_DOMAIN_COM-VRSN
+   Registrar WHOIS Server: whois.iana.org
+   ...
+
+$ curl -s 'http://localhost:8080/whois?domain=iana.info&format=raw'
+{
+  "objectClassName": "domain",
+  "ldhName": "iana.info",
+  ...
+}
+```
+
+#### Status codes
+
+| Code | Meaning |
+|---|---|
+| `200` | OK — body has raw text, parsed view (WHOIS) or rdap object, `source`, `cached`, and `queried_at` |
+| `400` | Missing/empty `domain`, or target over 253 characters |
+| `403` | Client IP not in the `-allow` list (only when allow-list is configured) |
+| `404` | Both WHOIS and RDAP confirm the domain is not registered |
+| `502` | Upstream transport failure (network error, no server found, etc.) |
+| `504` | Upstream lookup timed out or client disconnected |
+
+#### Caching
+
+Successful lookups are cached in-process for `cache-ttl` (default 15 minutes)
+keyed by the trimmed, lowercased target. The response includes a `"cached": true|false`
+field so callers can tell when a result was served from cache. RDAP and WHOIS
+results share the same cache.
+
+## Any TLD?
+
+Yes — but the path varies:
+
+- **TLDs with a working WHOIS server** (`.com`, `.net`, `.org`, `.io`, `.uk`, `.de`, `.jp`, …): queried via `likexian/whois`. The parser produces a `whoisparser.WhoisInfo` in the `parsed` field.
+- **RDAP-only TLDs** (`.info`, `.app`, `.dev`, `.digital`, plus hundreds of branded gTLDs operated by Identity Digital): the WHOIS query returns `ErrWhoisServerNotFound` (because IANA's `whois:` referral line for these TLDs is empty), and the server transparently retries with RDAP via the IANA bootstrap registry. The response carries the RDAP JSON in the `rdap` field.
+
+```bash
+$ for d in example.com example.io example.ai example.uk cloudflare.com iana.info akamai.info; do
+    echo "=== $d ==="
+    curl -s "http://localhost:8080/whois?domain=$d" | jq -r '"  source=" + .source, "  registrar=" + (.parsed.registrar.name // .rdap.Status[0] // "?")'
+  done
+=== example.com ===
+  source=whois
+  registrar=RESERVED-Internet Assigned Numbers Authority
+=== example.io ===
+  source=whois
+  registrar=NameCheap, Inc.
+=== example.ai ===
+  source=whois
+  registrar=GoDaddy.com, LLC
+=== example.uk ===
+  source=whois
+  registrar=No registrar listed.  This domain is registered directly with Nominet.
+=== cloudflare.com ===
+  source=whois
+  registrar=Cloudflare, Inc.
+=== iana.info ===
+  source=rdap
+  registrar=client transfer prohibited
+=== akamai.info ===
+  source=rdap
+  registrar=client transfer prohibited
+```
+
+For IPv4/IPv6/ASN targets, RDAP is not attempted (those query types go
+straight to WHOIS via the corresponding ARIN/RIPE/APNIC/LACNIC/AFRINIC
+servers).
+
+## Access control
+
+`/whois` can be gated by an allow-list of client IPs. `/healthz` is
+always reachable so load balancers and uptime monitors can still
+probe the server.
+
+```bash
+# Single IP
+./go-whois-server -allow 203.0.113.42
+
+# IP + CIDR
+./go-whois-server -allow "127.0.0.1,10.0.0.0/8,::1"
+
+# IPv6 + mixed
+WHOIS_ALLOW="192.168.1.0/24,2001:db8::/32" ./go-whois-server
+```
+
+Rules:
+
+- **Empty `-allow`** (the default) leaves the server unrestricted.
+- Tokens may be exact IPs (`1.2.3.4`, `::1`) or CIDR blocks (`10.0.0.0/8`, `2001:db8::/32`).
+- Whitespace around tokens is trimmed; empty tokens are skipped.
+- **Misconfig fails fast**: an invalid IP or CIDR causes the server to exit on startup rather than silently allowing everything.
+- The source of truth is `r.RemoteAddr` — the server does not honour `X-Forwarded-For` or any other proxy header, so if you sit behind nginx/Caddy/Cloudflare you must terminate the allow-list at the proxy.
+- IPv4-mapped IPv6 addresses (e.g. `::ffff:127.0.0.1` from a dual-stack listener) are normalised so a plain `127.0.0.1` entry still matches.
+
+A denied request returns `403 Forbidden` with `{"error": "forbidden"}`.
+
+## Development
+
+```bash
+go vet ./...
+go test ./... -race -count=1
+```
+
+Tests use fake `whoispkg.Looker` and `rdappkg.Looker` so no network access
+is required.
+
+## Project layout
+
+```
+.
+├── go.mod
+├── main.go                       # entrypoint, flags, graceful shutdown
+├── internal/
+│   ├── cache/ttl.go              # generic TTL cache (sync.RWMutex)
+│   ├── whois/client.go           # likexian/whois wrapper with context support
+│   ├── rdap/rdap.go              # openrdap/rdap wrapper: domain + IP + ASN queries
+│   ├── whoisparse/whoisparse.go  # regex fallback for IP/ASN WHOIS text
+│   ├── dnslookup/                # forward (A/AAAA) + reverse (PTR) DNS lookups
+│   ├── iprange/iprange.go        # -allow flag parser and matcher
+│   ├── view/                     # CachedResult → flat JSON view (domain / IP / ASN)
+│   └── server/handlers.go        # HTTP handlers + LookupService (WHOIS↔RDAP fallback)
+└── README.md
+```
+
+## Limitations and future work
+
+- **No persistent cache.** Single-instance only. The `cache.Cache` type
+  abstracts storage, so a Redis-backed implementation can be a drop-in
+  replacement for the in-process one.
+- **No auth / API key.** Add before exposing publicly.
+- **No rate limiting per upstream.** Some RDAP/WHOIS servers enforce rate
+  limits; for production use, add per-server throttling.
+
+## Sources
+
+- [github.com/likexian/whois on pkg.go.dev](https://pkg.go.dev/github.com/likexian/whois)
+- [github.com/likexian/whois-parser on pkg.go.dev](https://pkg.go.dev/github.com/likexian/whois-parser)
+- [github.com/openrdap/rdap on pkg.go.dev](https://pkg.go.dev/github.com/openrdap/rdap)
+- [IANA RDAP bootstrap registry](https://data.iana.org/rdap/dns.json)
+- [RFC 3912 — WHOIS Protocol Specification](https://datatracker.ietf.org/doc/html/rfc3912)
+- [RFC 7483 — JSON Responses for the Registration Data Access Protocol (RDAP)](https://datatracker.ietf.org/doc/html/rfc7483)
+
+
+// Command go-whois-server exposes a small HTTP API for WHOIS lookups across
+// any TLD, IP range, or ASN.
+//
+// Configuration is via flags or matching WHOIS_* environment variables:
+//
+//	-addr        WHOIS_ADDR        (default ":8080")
+//	-timeout     WHOIS_TIMEOUT     (default 10s)
+//	-cache-ttl   WHOIS_CACHE_TTL   (default 15m)
+//	-allow       WHOIS_ALLOW       (default "" — no restriction)
+//	-disable-cache                  (flag only; default false)
+//
+// Example:
+//
+//	go run . -addr :8080
+//	curl 'http://localhost:8080/whois/domain/example.com'
+//	curl 'http://localhost:8080/whois/ip/1.1.1.1'
+//	curl 'http://localhost:8080/whois/as/AS15169'

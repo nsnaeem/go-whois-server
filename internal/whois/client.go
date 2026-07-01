@@ -1,0 +1,115 @@
+// Package whois is a thin, context-aware wrapper around github.com/likexian/whois
+// and github.com/likexian/whois-parser.
+//
+// The goal is to keep upstream details in one place and to expose only the
+// pieces our HTTP layer needs: a Client interface for transport, and a Parse
+// function for converting raw WHOIS text to a structured result.
+package whois
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	whoislib "github.com/likexian/whois"
+	whoisparser "github.com/likexian/whois-parser"
+)
+
+// Looker is the minimal client interface used by the HTTP handler.
+// It exists so tests can stub the upstream call without touching the network.
+type Looker interface {
+	Lookup(ctx context.Context, target string) (string, error)
+}
+
+// Client is the default Looker implementation backed by likexian/whois.
+type Client struct {
+	c *whoislib.Client
+}
+
+// New returns a Client that will time out upstream calls after `timeout`.
+// A zero or negative timeout is replaced with 10s.
+func New(timeout time.Duration) *Client {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	return &Client{
+		c: whoislib.NewClient().SetTimeout(timeout),
+	}
+}
+
+// Lookup performs a WHOIS query for `target`, which may be a domain, an IPv4
+// address, an IPv6 address, or an ASN (e.g. "AS15169").
+//
+// Callers are expected to validate the target (e.g. via Validate) before
+// invoking Lookup; the upstream client does not perform local validation.
+//
+// The underlying call is blocking; we run it in a goroutine so the caller's
+// context can cancel it cleanly.
+func (c *Client) Lookup(ctx context.Context, target string) (string, error) {
+	type result struct {
+		text string
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		text, err := c.c.Whois(target)
+		ch <- result{text: text, err: err}
+	}()
+	select {
+	case r := <-ch:
+		return r.text, r.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// ErrEmpty is returned when the supplied target is empty or whitespace.
+var ErrEmpty = errors.New("whois: target is empty")
+
+// ErrTooLong is returned when the supplied target exceeds 253 characters,
+// the maximum length of a fully-qualified domain name per RFC 1035.
+var ErrTooLong = errors.New("whois: target exceeds 253 characters")
+
+// Validate rejects empty / oversized targets. It does NOT attempt a full DNS
+// syntax check — upstream whois servers produce more useful errors for
+// malformed input than we could synthesise locally.
+func Validate(target string) error {
+	if strings.TrimSpace(target) == "" {
+		return ErrEmpty
+	}
+	if len(target) > 253 {
+		return ErrTooLong
+	}
+	return nil
+}
+
+// Parse converts raw WHOIS text to a structured WhoisInfo.
+//
+// It surfaces a normalised "not found" error so the HTTP layer can map
+// several upstream conditions to a single 404 response.
+func Parse(raw string) (*whoisparser.WhoisInfo, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, fmt.Errorf("whois: empty response from server")
+	}
+	info, err := whoisparser.Parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	return &info, nil
+}
+
+// IsNotFound reports whether err corresponds to an upstream "domain not found"
+// condition (mapped to 404 by the HTTP layer).
+func IsNotFound(err error) bool {
+	return errors.Is(err, whoisparser.ErrNotFoundDomain)
+}
+
+// IsNoWhoisServer reports whether err indicates the upstream WHOIS lookup
+// could not find a whois server for the target. Callers may use this to
+// fall back to RDAP, since registries that have deprecated plain WHOIS
+// return this condition even for valid TLDs.
+func IsNoWhoisServer(err error) bool {
+	return errors.Is(err, whoislib.ErrWhoisServerNotFound)
+}

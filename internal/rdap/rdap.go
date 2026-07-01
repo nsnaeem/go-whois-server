@@ -1,0 +1,207 @@
+// Package rdap is a thin, context-aware wrapper around github.com/openrdap/rdap.
+//
+// It exposes only the bits our HTTP layer needs: a Client that performs
+// domain RDAP lookups with proper context cancellation, and helpers for
+// detecting non-domain targets (IPs / ASNs) so the WHOIS fallback can take
+// over for those.
+package rdap
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/openrdap/rdap"
+)
+
+// Looker is the minimal client interface used by the HTTP handler.
+// It exists so tests can stub the upstream call without touching the network.
+type Looker interface {
+	// Lookup returns the parsed RDAP domain and its raw JSON. The raw JSON
+	// is the upstream response (with rdap: tags stripped to standard JSON
+	// keys) so the handler can render it for format=raw callers. The
+	// parsed struct is needed for the structured view — re-decoding the
+	// raw JSON with encoding/json loses the rdap: tags.
+	Lookup(ctx context.Context, target string) (domain *rdap.Domain, rawJSON string, err error)
+	// LookupIP returns the parsed RDAP IPNetwork for an IPv4/IPv6 target.
+	LookupIP(ctx context.Context, target string) (net *rdap.IPNetwork, rawJSON string, err error)
+	// LookupAutnum returns the parsed RDAP Autnum for an ASN target.
+	LookupAutnum(ctx context.Context, target string) (asn *rdap.Autnum, rawJSON string, err error)
+}
+
+// Client is the default Looker implementation backed by openrdap/rdap.
+type Client struct {
+	c       *rdap.Client
+	timeout time.Duration
+}
+
+// New returns a Client that will time out upstream calls after `timeout`.
+// A zero or negative timeout is replaced with 10s.
+func New(timeout time.Duration) *Client {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	return &Client{
+		c:       &rdap.Client{},
+		timeout: timeout,
+	}
+}
+
+// ErrNotSupported is returned when the target is not a domain (i.e. an
+// IPv4/IPv6 address or ASN). RDAP technically supports these query types
+// too, but our service only falls back to RDAP when WHOIS can't find a
+// server, which only happens for domains — so IP/ASN lookups should go
+// to WHOIS (where they work) instead of being silently dropped.
+var ErrNotSupported = errors.New("rdap: target is not a domain")
+
+// IsNotSupported reports whether err indicates the target isn't a domain.
+func IsNotSupported(err error) bool {
+	return errors.Is(err, ErrNotSupported)
+}
+
+// Lookup performs an RDAP query for `target`. Returns ErrNotSupported
+// for IP addresses and ASNs.
+func (c *Client) Lookup(ctx context.Context, target string) (*rdap.Domain, string, error) {
+	if !IsDomainTarget(target) {
+		return nil, "", ErrNotSupported
+	}
+
+	type result struct {
+		domain *rdap.Domain
+		text   string
+		err    error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		domain, err := c.c.QueryDomain(target)
+		if err != nil {
+			ch <- result{err: err}
+			return
+		}
+		b, jerr := json.MarshalIndent(domain, "", "  ")
+		if jerr != nil {
+			ch <- result{err: fmt.Errorf("rdap: marshal: %w", jerr)}
+			return
+		}
+		ch <- result{domain: domain, text: string(b)}
+	}()
+	select {
+	case r := <-ch:
+		return r.domain, r.text, r.err
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	}
+}
+
+// LookupIP queries RDAP for an IPv4 or IPv6 address.
+func (c *Client) LookupIP(ctx context.Context, target string) (*rdap.IPNetwork, string, error) {
+	type result struct {
+		net  *rdap.IPNetwork
+		text string
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		net, err := c.c.QueryIP(target)
+		if err != nil {
+			ch <- result{err: err}
+			return
+		}
+		b, jerr := json.MarshalIndent(net, "", "  ")
+		if jerr != nil {
+			ch <- result{err: fmt.Errorf("rdap: marshal: %w", jerr)}
+			return
+		}
+		ch <- result{net: net, text: string(b)}
+	}()
+	select {
+	case r := <-ch:
+		return r.net, r.text, r.err
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	}
+}
+
+// LookupAutnum queries RDAP for an Autonomous System Number.
+// Accepts both "AS15169" and "15169" — openrdap/rdap accepts both.
+func (c *Client) LookupAutnum(ctx context.Context, target string) (*rdap.Autnum, string, error) {
+	type result struct {
+		asn  *rdap.Autnum
+		text string
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		asn, err := c.c.QueryAutnum(target)
+		if err != nil {
+			ch <- result{err: err}
+			return
+		}
+		b, jerr := json.MarshalIndent(asn, "", "  ")
+		if jerr != nil {
+			ch <- result{err: fmt.Errorf("rdap: marshal: %w", jerr)}
+			return
+		}
+		ch <- result{asn: asn, text: string(b)}
+	}()
+	select {
+	case r := <-ch:
+		return r.asn, r.text, r.err
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	}
+}
+
+// IsDomainTarget returns true for inputs that look like a DNS domain name.
+// IPv4 dotted-quads, IPv6 colon-hex, and ASN identifiers ("AS15169" or
+// "15169") return false. This is a coarse check — it doesn't validate the
+// domain — but it's enough to route non-domain targets away from RDAP.
+func IsDomainTarget(target string) bool {
+	t := strings.TrimSpace(target)
+	if t == "" {
+		return false
+	}
+	// ASN: starts with AS (case-insensitive) followed by digits, or just digits.
+	if isASN(t) {
+		return false
+	}
+	// IPv4
+	if net.ParseIP(t) != nil {
+		return false
+	}
+	// Anything with a "." is treated as a domain candidate (could be wrong
+	// for things like "1.2" but RDAP will reject those itself).
+	if !strings.Contains(t, ".") {
+		return false
+	}
+	return true
+}
+
+// asnPrefix is case-insensitive — strconv.ParseUint handles digits-only input.
+func isASN(s string) bool {
+	upper := strings.ToUpper(s)
+	if strings.HasPrefix(upper, "AS") {
+		if _, err := strconv.ParseUint(upper[2:], 10, 32); err == nil {
+			return true
+		}
+	}
+	if _, err := strconv.ParseUint(s, 10, 32); err == nil {
+		return true
+	}
+	return false
+}
+
+// IsNotFound reports whether err corresponds to an upstream "object does
+// not exist" condition (mapped to 404 by the HTTP layer).
+func IsNotFound(err error) bool {
+	var ce *rdap.ClientError
+	if errors.As(err, &ce) {
+		return ce.Type == rdap.ObjectDoesNotExist
+	}
+	return false
+}

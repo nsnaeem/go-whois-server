@@ -1,0 +1,5 @@
+example/
+web/
+nohup.*
+.env
+*.log
