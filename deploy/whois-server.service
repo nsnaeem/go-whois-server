@@ -1,0 +1,22 @@
+[Unit]
+Description=Go WHOIS & RDAP Server
+After=network.target
+
+[Service]
+Type=simple
+User=whois
+Group=whois
+WorkingDirectory=/opt/whois-server
+ExecStart=/opt/whois-server/whois-server
+Restart=always
+RestartSec=5s
+EnvironmentFile=-/opt/whois-server/.env
+
+# Security sandbox & Hardening
+ProtectSystem=full
+ProtectHome=true
+NoNewPrivileges=true
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

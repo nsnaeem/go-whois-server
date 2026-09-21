@@ -4,3 +4,4 @@ nohup.*
 .env
 *.log
 api_doc
+DEPLOYMENT_GUIDE.md

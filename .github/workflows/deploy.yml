@@ -1,0 +1,89 @@
+name: Build and Deploy to VPS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  test-and-build:
+    name: Test & Build Binary
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+
+      - name: Run Tests
+        run: go test -v ./...
+
+      - name: Build Linux Binary
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o whois-server .
+
+      - name: Upload Binary Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: whois-server-binary
+          path: whois-server
+          retention-days: 1
+
+  deploy:
+    name: Deploy to VPS
+    needs: test-and-build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Binary Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: whois-server-binary
+
+      - name: Upload Binary to VPS
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USERNAME }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT || 22 }}
+          source: "whois-server"
+          target: "/opt/whois-server/deploy_tmp"
+
+      - name: Swap Binary and Restart Service via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USERNAME }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT || 22 }}
+          script: |
+            # Ensure target directory exists
+            mkdir -p /opt/whois-server
+
+            # Atomically replace binary to avoid 'text file busy' errors
+            chmod +x /opt/whois-server/deploy_tmp/whois-server
+            mv -f /opt/whois-server/deploy_tmp/whois-server /opt/whois-server/whois-server
+            rm -rf /opt/whois-server/deploy_tmp
+
+            # Ensure whois user has ownership
+            sudo chown whois:whois /opt/whois-server/whois-server
+
+            # Restart service
+            sudo systemctl restart whois-server
+            sleep 2
+
+            # Verify service is running
+            if sudo systemctl is-active --quiet whois-server; then
+              echo "✅ whois-server is running successfully!"
+            else
+              echo "❌ Failed to restart whois-server. Showing journal logs:"
+              sudo journalctl -u whois-server -n 20 --no-pager
+              exit 1
+            fi
