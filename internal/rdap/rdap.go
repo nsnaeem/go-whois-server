@@ -12,11 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openrdap/rdap"
+	"github.com/openrdap/rdap/bootstrap"
 )
 
 // Looker is the minimal client interface used by the HTTP handler.
@@ -35,20 +38,107 @@ type Looker interface {
 }
 
 // Client is the default Looker implementation backed by openrdap/rdap.
+//
+// openrdap's Client and bootstrap.Client are not safe for concurrent use
+// (lazy field initialisation, an unguarded registry map, and in-place
+// mutation of bootstrap URLs), but one Client serves every HTTP request
+// here. So we run the bootstrap step ourselves under bootMu and hand
+// Do a request with an explicit, cloned server URL, which skips those
+// code paths. All fields of c are set up front and never written again.
 type Client struct {
 	c       *rdap.Client
+	bootMu  sync.Mutex
+	boot    *bootstrap.Client
 	timeout time.Duration
 }
 
 // New returns a Client that will time out upstream calls after `timeout`.
 // A zero or negative timeout is replaced with 10s.
 func New(timeout time.Duration) *Client {
+	return newClient(timeout, &bootstrap.Client{})
+}
+
+func newClient(timeout time.Duration, boot *bootstrap.Client) *Client {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
+	httpClient := &http.Client{Timeout: timeout}
+	if boot.HTTP == nil {
+		boot.HTTP = httpClient
+	}
+	noop := func(string) {}
+	if boot.Verbose == nil {
+		boot.Verbose = noop
+	}
 	return &Client{
-		c:       &rdap.Client{},
+		c: &rdap.Client{
+			HTTP:      httpClient,
+			Bootstrap: boot,
+			Verbose:   noop,
+		},
+		boot:    boot,
 		timeout: timeout,
+	}
+}
+
+// query bootstraps the RDAP server(s) for query and tries each in turn,
+// all bounded by both ctx and the configured timeout.
+func (c *Client) query(ctx context.Context, typ rdap.RequestType, reg bootstrap.RegistryType, query string) (rdap.RDAPObject, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+
+	q := (&bootstrap.Question{RegistryType: reg, Query: query}).WithContext(ctx)
+	c.bootMu.Lock()
+	answer, err := c.boot.Lookup(q)
+	c.bootMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if len(answer.URLs) == 0 {
+		return nil, &rdap.ClientError{
+			Type: rdap.BootstrapNoMatch,
+			Text: fmt.Sprintf("No RDAP servers found for '%s'", query),
+		}
+	}
+
+	var lastErr error
+	for _, u := range answer.URLs {
+		server := *u // Request.URL() writes to the URL; don't share it.
+		req := (&rdap.Request{Type: typ, Query: query}).WithServer(&server).WithContext(ctx)
+		resp, err := c.c.Do(req)
+		if err == nil {
+			if e, ok := resp.Object.(*rdap.Error); ok {
+				return nil, &rdap.ClientError{
+					Type: rdap.RDAPServerError,
+					Text: fmt.Sprintf("Server returned error code %d, title='%s', description='%s'",
+						e.ErrorCode, e.Title, strings.Join(e.Description, " ")),
+				}
+			}
+			return resp.Object, nil
+		}
+		if IsNotFound(err) {
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+func marshalRaw(v any) (string, error) {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("rdap: marshal: %w", err)
+	}
+	return string(b), nil
+}
+
+func wrongType(want string) error {
+	return &rdap.ClientError{
+		Type: rdap.WrongResponseType,
+		Text: "The server returned a non-" + want + " RDAP response",
 	}
 }
 
@@ -70,91 +160,58 @@ func (c *Client) Lookup(ctx context.Context, target string) (*rdap.Domain, strin
 	if !IsDomainTarget(target) {
 		return nil, "", ErrNotSupported
 	}
-
-	type result struct {
-		domain *rdap.Domain
-		text   string
-		err    error
+	obj, err := c.query(ctx, rdap.DomainRequest, bootstrap.DNS, target)
+	if err != nil {
+		return nil, "", err
 	}
-	ch := make(chan result, 1)
-	go func() {
-		domain, err := c.c.QueryDomain(target)
-		if err != nil {
-			ch <- result{err: err}
-			return
-		}
-		b, jerr := json.MarshalIndent(domain, "", "  ")
-		if jerr != nil {
-			ch <- result{err: fmt.Errorf("rdap: marshal: %w", jerr)}
-			return
-		}
-		ch <- result{domain: domain, text: string(b)}
-	}()
-	select {
-	case r := <-ch:
-		return r.domain, r.text, r.err
-	case <-ctx.Done():
-		return nil, "", ctx.Err()
+	domain, ok := obj.(*rdap.Domain)
+	if !ok {
+		return nil, "", wrongType("Domain")
 	}
+	raw, err := marshalRaw(domain)
+	if err != nil {
+		return nil, "", err
+	}
+	return domain, raw, nil
 }
 
 // LookupIP queries RDAP for an IPv4 or IPv6 address.
 func (c *Client) LookupIP(ctx context.Context, target string) (*rdap.IPNetwork, string, error) {
-	type result struct {
-		net  *rdap.IPNetwork
-		text string
-		err  error
+	reg := bootstrap.IPv4
+	if strings.Contains(target, ":") {
+		reg = bootstrap.IPv6
 	}
-	ch := make(chan result, 1)
-	go func() {
-		net, err := c.c.QueryIP(target)
-		if err != nil {
-			ch <- result{err: err}
-			return
-		}
-		b, jerr := json.MarshalIndent(net, "", "  ")
-		if jerr != nil {
-			ch <- result{err: fmt.Errorf("rdap: marshal: %w", jerr)}
-			return
-		}
-		ch <- result{net: net, text: string(b)}
-	}()
-	select {
-	case r := <-ch:
-		return r.net, r.text, r.err
-	case <-ctx.Done():
-		return nil, "", ctx.Err()
+	obj, err := c.query(ctx, rdap.IPRequest, reg, target)
+	if err != nil {
+		return nil, "", err
 	}
+	ipNet, ok := obj.(*rdap.IPNetwork)
+	if !ok {
+		return nil, "", wrongType("IPNetwork")
+	}
+	raw, err := marshalRaw(ipNet)
+	if err != nil {
+		return nil, "", err
+	}
+	return ipNet, raw, nil
 }
 
 // LookupAutnum queries RDAP for an Autonomous System Number.
 // Accepts both "AS15169" and "15169" — openrdap/rdap accepts both.
 func (c *Client) LookupAutnum(ctx context.Context, target string) (*rdap.Autnum, string, error) {
-	type result struct {
-		asn  *rdap.Autnum
-		text string
-		err  error
+	obj, err := c.query(ctx, rdap.AutnumRequest, bootstrap.ASN, target)
+	if err != nil {
+		return nil, "", err
 	}
-	ch := make(chan result, 1)
-	go func() {
-		asn, err := c.c.QueryAutnum(target)
-		if err != nil {
-			ch <- result{err: err}
-			return
-		}
-		b, jerr := json.MarshalIndent(asn, "", "  ")
-		if jerr != nil {
-			ch <- result{err: fmt.Errorf("rdap: marshal: %w", jerr)}
-			return
-		}
-		ch <- result{asn: asn, text: string(b)}
-	}()
-	select {
-	case r := <-ch:
-		return r.asn, r.text, r.err
-	case <-ctx.Done():
-		return nil, "", ctx.Err()
+	asn, ok := obj.(*rdap.Autnum)
+	if !ok {
+		return nil, "", wrongType("Autnum")
 	}
+	raw, err := marshalRaw(asn)
+	if err != nil {
+		return nil, "", err
+	}
+	return asn, raw, nil
 }
 
 // IsDomainTarget returns true for inputs that look like a DNS domain name.
