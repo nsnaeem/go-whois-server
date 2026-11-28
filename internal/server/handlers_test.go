@@ -1391,3 +1391,30 @@ func TestDomain_Route(t *testing.T) {
 		t.Errorf("Info = %+v", body.Info)
 	}
 }
+
+// A failed reload must not consume the cooldown, or one upstream blip
+// locks the domain out of reloads for the whole interval.
+func TestReloadCache_FailureReleasesCooldown(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	svc := &fakeService{reloadFn: func(context.Context, string, bool) (*CachedResult, error) {
+		if fail.Load() {
+			return nil, errors.New("upstream down")
+		}
+		return &CachedResult{Raw: "Domain Name: EXAMPLE.COM\n", Source: view.SourceWHOIS}, nil
+	}}
+	h := &Handlers{Service: svc, Logger: discardLogger(), ReloadMinInterval: time.Hour}
+	mux := http.NewServeMux()
+	h.Routes(mux)
+
+	if rec := doRequest(mux, http.MethodPost, "/cache/reload?domain=example.com", "192.0.2.1:1"); rec.Code != http.StatusBadGateway {
+		t.Fatalf("failing reload: status %d, want 502", rec.Code)
+	}
+	fail.Store(false)
+	if rec := doRequest(mux, http.MethodPost, "/cache/reload?domain=example.com", "192.0.2.1:1"); rec.Code != http.StatusOK {
+		t.Fatalf("retry after failure: status %d, want 200", rec.Code)
+	}
+	if rec := doRequest(mux, http.MethodPost, "/cache/reload?domain=example.com", "192.0.2.1:1"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("reload after success: status %d, want 429", rec.Code)
+	}
+}

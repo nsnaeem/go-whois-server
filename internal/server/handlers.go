@@ -478,6 +478,7 @@ func (h *Handlers) ReloadCache(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.Service.Reload(r.Context(), target, true)
 	if err != nil {
+		h.releaseReload(normaliseKey(target))
 		h.handleLookupErr(w, target, err)
 		return
 	}
@@ -527,6 +528,14 @@ func (h *Handlers) checkAndReserveReload(key string) (bool, time.Duration) {
 	}
 	h.lastReloadByKey[key] = now
 	return true, 0
+}
+
+// releaseReload undoes a reservation made by checkAndReserveReload
+// after the reload itself failed.
+func (h *Handlers) releaseReload(key string) {
+	h.reloadMu.Lock()
+	delete(h.lastReloadByKey, key)
+	h.reloadMu.Unlock()
 }
 
 // serveDomain runs the domain lookup and renders the JSON view.
