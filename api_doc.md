@@ -20,6 +20,9 @@ It is intended for frontend and backend integrators.
 
 ## Global Behavior
 
+0. Target normalisation:
+- Pasted URLs are accepted: the scheme (`http://`, `https://`, typos like `http:/`), credentials, port, path, query, fragment, IPv6 brackets and a trailing dot are stripped. `https://example.com/page?x=1` is looked up as `example.com`; the response's `domain` field shows the cleaned value.
+
 1. Timeout handling:
 - Upstream WHOIS/RDAP calls use shared timeout (`WHOIS_TIMEOUT`, default `10s`).
 

@@ -379,7 +379,7 @@ func (h *Handlers) Health(w http.ResponseWriter, r *http.Request) {
 
 // Domain handles /whois/domain/{domain}.
 func (h *Handlers) Domain(w http.ResponseWriter, r *http.Request) {
-	target := strings.TrimSpace(r.PathValue("domain"))
+	target := normalizeTarget(r.PathValue("domain"))
 	if target == "" {
 		writeError(w, http.StatusBadRequest, "missing domain")
 		return
@@ -393,7 +393,7 @@ func (h *Handlers) Domain(w http.ResponseWriter, r *http.Request) {
 
 // IP handles /whois/ip/{ip}.
 func (h *Handlers) IP(w http.ResponseWriter, r *http.Request) {
-	target := strings.TrimSpace(r.PathValue("ip"))
+	target := normalizeTarget(r.PathValue("ip"))
 	if target == "" {
 		writeError(w, http.StatusBadRequest, "missing ip")
 		return
@@ -407,7 +407,7 @@ func (h *Handlers) IP(w http.ResponseWriter, r *http.Request) {
 
 // ASN handles /whois/as/{as}.
 func (h *Handlers) ASN(w http.ResponseWriter, r *http.Request) {
-	target := strings.TrimSpace(r.PathValue("as"))
+	target := normalizeTarget(r.PathValue("as"))
 	if target == "" {
 		writeError(w, http.StatusBadRequest, "missing ASN")
 		return
@@ -422,7 +422,7 @@ func (h *Handlers) ASN(w http.ResponseWriter, r *http.Request) {
 // LegacyDispatch handles the original /whois?domain=<target> form by
 // inspecting the target and routing to the appropriate typed handler.
 func (h *Handlers) LegacyDispatch(w http.ResponseWriter, r *http.Request) {
-	target := strings.TrimSpace(r.URL.Query().Get("domain"))
+	target := normalizeTarget(r.URL.Query().Get("domain"))
 	if target == "" {
 		writeError(w, http.StatusBadRequest, "missing required query param: domain")
 		return
@@ -446,9 +446,9 @@ func (h *Handlers) LegacyDispatch(w http.ResponseWriter, r *http.Request) {
 // ReloadCache forces a fresh upstream lookup for a domain and updates cache.
 // It accepts ?domain=<name> (and ?target=<name> as an alias).
 func (h *Handlers) ReloadCache(w http.ResponseWriter, r *http.Request) {
-	target := strings.TrimSpace(r.URL.Query().Get("domain"))
+	target := normalizeTarget(r.URL.Query().Get("domain"))
 	if target == "" {
-		target = strings.TrimSpace(r.URL.Query().Get("target"))
+		target = normalizeTarget(r.URL.Query().Get("target"))
 	}
 	if target == "" {
 		writeError(w, http.StatusBadRequest, "missing required query param: domain")

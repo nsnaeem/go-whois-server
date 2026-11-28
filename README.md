@@ -108,6 +108,10 @@ The original `GET /whois?domain=<target>` is also still supported for
 backward compatibility. The handler auto-detects the target type and
 dispatches to the same internal pipeline as the typed routes.
 
+All lookup routes and `/cache/reload` accept pasted URLs: `https://example.com/page?x=1`,
+`example.com/`, `http:/example.com` and `[2001:db8::1]:443` are reduced to the bare
+domain or IP before the lookup.
+
 #### Example: domain source (`/whois/domain/example.com`)
 
 ```bash
