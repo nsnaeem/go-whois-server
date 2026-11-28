@@ -323,3 +323,13 @@ func TestContactFromVCard_NilReturnsNil(t *testing.T) {
 		t.Errorf("got %+v, want nil", got)
 	}
 }
+func TestSiteViewFor_EscapesTarget(t *testing.T) {
+	got := siteViewFor("evil.com/../../x?y=1#z")
+	want := "https://image.thum.io/get/width/300/crop/600/evil.com%2F..%2F..%2Fx%3Fy=1%23z"
+	if got != want {
+		t.Errorf("siteViewFor = %q, want %q", got, want)
+	}
+	if got := siteViewFor("example.com"); got != "https://image.thum.io/get/width/300/crop/600/example.com" {
+		t.Errorf("plain domain changed: %q", got)
+	}
+}

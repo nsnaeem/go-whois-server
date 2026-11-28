@@ -7,6 +7,7 @@ package view
 
 import (
 	"fmt"
+	"net/url"
 	"time"
 
 	whoisparser "github.com/likexian/whois-parser"
@@ -315,5 +316,5 @@ func siteViewFor(target string) string {
 	if !rdappkg.IsDomainTarget(target) {
 		return ""
 	}
-	return fmt.Sprintf("https://image.thum.io/get/width/300/crop/600/%s", target)
+	return "https://image.thum.io/get/width/300/crop/600/" + url.PathEscape(target)
 }
