@@ -96,7 +96,7 @@ func TestBuild_WHOIS_HosteverLike(t *testing.T) {
 	if got := v.Info.NameServers; len(got) != 2 {
 		t.Errorf("NameServers = %v", got)
 	}
-	if want := "https://image.thum.io/get/width/300/crop/600/hostever.com"; v.Info.SiteView != want {
+	if want := "https://image.thum.io/get/width/300/crop/600/http://hostever.com"; v.Info.SiteView != want {
 		t.Errorf("SiteView = %q, want %q", v.Info.SiteView, want)
 	}
 
@@ -288,9 +288,9 @@ func TestFormatAge(t *testing.T) {
 
 func TestSiteView(t *testing.T) {
 	cases := map[string]string{
-		"hostever.com":    "https://image.thum.io/get/width/300/crop/600/hostever.com",
-		"sub.example.com": "https://image.thum.io/get/width/300/crop/600/sub.example.com",
-		"example.io":      "https://image.thum.io/get/width/300/crop/600/example.io",
+		"hostever.com":    "https://image.thum.io/get/width/300/crop/600/http://hostever.com",
+		"sub.example.com": "https://image.thum.io/get/width/300/crop/600/http://sub.example.com",
+		"example.io":      "https://image.thum.io/get/width/300/crop/600/http://example.io",
 		"1.1.1.1":         "",
 		"2001:dc7::1":     "",
 		"AS15169":         "",
@@ -325,11 +325,11 @@ func TestContactFromVCard_NilReturnsNil(t *testing.T) {
 }
 func TestSiteViewFor_EscapesTarget(t *testing.T) {
 	got := siteViewFor("evil.com/../../x?y=1#z")
-	want := "https://image.thum.io/get/width/300/crop/600/evil.com%2F..%2F..%2Fx%3Fy=1%23z"
+	want := "https://image.thum.io/get/width/300/crop/600/http://evil.com%2F..%2F..%2Fx%3Fy=1%23z"
 	if got != want {
 		t.Errorf("siteViewFor = %q, want %q", got, want)
 	}
-	if got := siteViewFor("example.com"); got != "https://image.thum.io/get/width/300/crop/600/example.com" {
+	if got := siteViewFor("example.com"); got != "https://image.thum.io/get/width/300/crop/600/http://example.com" {
 		t.Errorf("plain domain changed: %q", got)
 	}
 }

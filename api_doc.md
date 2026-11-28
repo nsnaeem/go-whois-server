@@ -166,7 +166,7 @@ Example:
     "updated_on": "...",
     "status": ["..."],
     "name_servers": ["..."],
-    "site_view": "https://image.thum.io/get/width/300/crop/600/example.com"
+    "site_view": "https://image.thum.io/get/width/300/crop/600/http://example.com"
   },
   "registrant": {
     "name": "...",

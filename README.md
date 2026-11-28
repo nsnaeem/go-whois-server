@@ -134,14 +134,14 @@ $ curl -s 'http://localhost:8080/whois/domain/example.com' | jq 'del(.raw)'
       "elliott.ns.cloudflare.com",
       "hera.ns.cloudflare.com"
     ],
-    "site_view": "https://image.thum.io/get/width/300/crop/600/example.com"
+    "site_view": "https://image.thum.io/get/width/300/crop/600/http://example.com"
   }
 ```
 
 Field notes:
 
 - **`host_ip`** — derived: the server resolves the domain's A/AAAA record (max 2s, IPv4 preferred when both exist). Empty for IP/ASN targets.
-- **`site_view`** — derived: a thumbnail URL composed as `https://image.thum.io/get/width/300/crop/600/<domain>`. Empty for IP/ASN targets.
+- **`site_view`** — derived: a thumbnail URL composed as `https://image.thum.io/get/width/300/crop/600/http://<domain>`. Empty for IP/ASN targets.
 - **`age`** — derived: `time.Since(registered_on)` formatted as `"X.Y Years"`.
 - **`service_provider`** — falls back to `registrant.organization` when the upstream WHOIS doesn't break it out separately.
 - **`state`** — the WHOIS `Province` field is renamed for the public API.

@@ -316,5 +316,6 @@ func siteViewFor(target string) string {
 	if !rdappkg.IsDomainTarget(target) {
 		return ""
 	}
-	return "https://image.thum.io/get/width/300/crop/600/" + url.PathEscape(target)
+	// thum.io needs a full URL; without a scheme it answers 404.
+	return "https://image.thum.io/get/width/300/crop/600/http://" + url.PathEscape(target)
 }
