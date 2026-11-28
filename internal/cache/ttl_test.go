@@ -160,3 +160,113 @@ func TestConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+func TestMaxEntries_Bounded(t *testing.T) {
+	c := New[int, int](time.Minute)
+	defer c.Stop()
+	c.SetMaxEntries(3)
+	for i := 0; i < 100; i++ {
+		c.Set(i, i)
+	}
+	if got := c.Len(); got != 3 {
+		t.Fatalf("Len() = %d, want 3", got)
+	}
+	if v, ok := c.Get(99); !ok || v != 99 {
+		t.Errorf("Get(99) = %d, %v; want the most recent insert to be present", v, ok)
+	}
+}
+
+func TestMaxEntries_OverwriteDoesNotEvict(t *testing.T) {
+	c := New[string, int](time.Minute)
+	defer c.Stop()
+	c.SetMaxEntries(2)
+	c.Set("a", 1)
+	c.Set("b", 2)
+	c.Set("a", 3)
+	if _, ok := c.Get("b"); !ok {
+		t.Error("overwriting an existing key evicted another entry")
+	}
+	if v, _ := c.Get("a"); v != 3 {
+		t.Errorf("Get(a) = %d, want 3", v)
+	}
+}
+
+func TestGetOrCompute_CollapsesConcurrentMisses(t *testing.T) {
+	c := New[string, int](time.Minute)
+	defer c.Stop()
+
+	var calls atomic.Int32
+	release := make(chan struct{})
+	fn := func(context.Context) (int, error) {
+		calls.Add(1)
+		<-release
+		return 42, nil
+	}
+
+	const n = 10
+	var started, done sync.WaitGroup
+	results := make([]int, n)
+	for i := 0; i < n; i++ {
+		started.Add(1)
+		done.Add(1)
+		go func(i int) {
+			defer done.Done()
+			started.Done()
+			v, _, err := c.GetOrCompute(context.Background(), "k", fn)
+			if err != nil {
+				t.Error(err)
+			}
+			results[i] = v
+		}(i)
+	}
+	started.Wait()
+	time.Sleep(20 * time.Millisecond) // let followers queue behind the leader
+	close(release)
+	done.Wait()
+
+	if got := calls.Load(); got != 1 {
+		t.Errorf("fn called %d times, want 1", got)
+	}
+	for i, v := range results {
+		if v != 42 {
+			t.Errorf("results[%d] = %d, want 42", i, v)
+		}
+	}
+}
+
+func TestGetOrCompute_FollowerSurvivesCanceledLeader(t *testing.T) {
+	c := New[string, int](time.Minute)
+	defer c.Stop()
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderIn := make(chan struct{})
+	go func() {
+		_, _, _ = c.GetOrCompute(leaderCtx, "k", func(ctx context.Context) (int, error) {
+			close(leaderIn)
+			<-ctx.Done()
+			return 0, ctx.Err()
+		})
+	}()
+	<-leaderIn
+
+	resCh := make(chan int, 1)
+	go func() {
+		v, _, err := c.GetOrCompute(context.Background(), "k", func(context.Context) (int, error) {
+			return 7, nil
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		resCh <- v
+	}()
+	time.Sleep(20 * time.Millisecond)
+	cancelLeader()
+
+	select {
+	case v := <-resCh:
+		if v != 7 {
+			t.Errorf("follower got %d, want 7", v)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("follower did not finish")
+	}
+}
