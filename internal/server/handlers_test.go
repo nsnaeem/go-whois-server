@@ -68,11 +68,11 @@ func (f *fakeRDAPLooker) LookupAutnum(ctx context.Context, target string) (*rdap
 // fakeService satisfies LookupService for handler tests. It bypasses the
 // real cache so tests are deterministic.
 type fakeService struct {
-	respond func(ctx context.Context, target string, wantParsed bool) (*CachedResult, bool, error)
-	ipFn    func(ctx context.Context, target string, wantParsed bool) (*CachedResult, bool, error)
-	asFn    func(ctx context.Context, target string, wantParsed bool) (*CachedResult, bool, error)
-	reloadFn func(ctx context.Context, target string, wantParsed bool) (*CachedResult, error)
-	calls   atomic.Int32
+	respond        func(ctx context.Context, target string, wantParsed bool) (*CachedResult, bool, error)
+	ipFn           func(ctx context.Context, target string, wantParsed bool) (*CachedResult, bool, error)
+	asFn           func(ctx context.Context, target string, wantParsed bool) (*CachedResult, bool, error)
+	reloadFn       func(ctx context.Context, target string, wantParsed bool) (*CachedResult, error)
+	calls          atomic.Int32
 	lastWantParsed atomic.Bool
 }
 

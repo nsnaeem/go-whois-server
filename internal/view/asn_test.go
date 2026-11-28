@@ -15,8 +15,8 @@ func TestBuildASN_RDAP_Populates(t *testing.T) {
 			{
 				Roles: []string{"registrant"},
 				VCard: vcard(map[string]string{
-					"fn":         "Google LLC",
-					"adr":        "1600 Amphitheatre Parkway\nMountain View\nCA\n94043\nUS",
+					"fn":  "Google LLC",
+					"adr": "1600 Amphitheatre Parkway\nMountain View\nCA\n94043\nUS",
 				}),
 			},
 		},

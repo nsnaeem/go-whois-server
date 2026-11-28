@@ -20,12 +20,12 @@ type ASNView struct {
 // ASNInfo groups ASN-shaped fields. Mirrors the user-provided
 // asn_output.txt reference.
 type ASNInfo struct {
-	ASN         string `json:"asn,omitempty"`
-	ISP         string `json:"isp,omitempty"`
-	Country     string `json:"country,omitempty"`
-	City        string `json:"city,omitempty"`
-	Address     string `json:"address,omitempty"`
-	PostalZip   string `json:"postal_zip,omitempty"`
+	ASN       string `json:"asn,omitempty"`
+	ISP       string `json:"isp,omitempty"`
+	Country   string `json:"country,omitempty"`
+	City      string `json:"city,omitempty"`
+	Address   string `json:"address,omitempty"`
+	PostalZip string `json:"postal_zip,omitempty"`
 }
 
 // BuildASN constructs an ASNView from a Lookup result.

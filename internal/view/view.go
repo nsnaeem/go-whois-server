@@ -23,18 +23,18 @@ const (
 
 // RDAP event actions we map onto Info fields.
 const (
-	eventRegistration  = "registration"
-	eventExpiration    = "expiration"
-	eventLastChanged   = "last changed"
-	eventLastUpdate    = "last update"
+	eventRegistration = "registration"
+	eventExpiration   = "expiration"
+	eventLastChanged  = "last changed"
+	eventLastUpdate   = "last update"
 )
 
 // RDAP entity roles we map onto Contact sections.
 const (
-	roleRegistrar     = "registrar"
-	roleRegistrant    = "registrant"
+	roleRegistrar      = "registrar"
+	roleRegistrant     = "registrant"
 	roleAdministrative = "administrative"
-	roleTechnical     = "technical"
+	roleTechnical      = "technical"
 )
 
 // View is the JSON shape returned by /whois.

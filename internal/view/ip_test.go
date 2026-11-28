@@ -27,8 +27,8 @@ func TestBuildIP_RDAP_Populates(t *testing.T) {
 			{
 				Roles: []string{"administrative"},
 				VCard: vcard(map[string]string{
-					"fn":   "APNICRANDNET Infrastructure Contact",
-					"adr":  "6 Cordelia St\nSouth Brisbane QLD 4101\nAustralia",
+					"fn":  "APNICRANDNET Infrastructure Contact",
+					"adr": "6 Cordelia St\nSouth Brisbane QLD 4101\nAustralia",
 				}),
 			},
 		},
@@ -124,12 +124,12 @@ func TestBuildIP_NilIPNet(t *testing.T) {
 
 func TestIpDecimal(t *testing.T) {
 	cases := map[string]string{
-		"1.1.1.1":       "16843009",
+		"1.1.1.1":         "16843009",
 		"255.255.255.255": "4294967295",
-		"0.0.0.0":       "0",
-		"2001:dc7::1":   "",
-		"":              "",
-		"not-an-ip":     "",
+		"0.0.0.0":         "0",
+		"2001:dc7::1":     "",
+		"":                "",
+		"not-an-ip":       "",
 	}
 	for in, want := range cases {
 		if got := ipDecimal(in); got != want {
@@ -158,9 +158,9 @@ func TestExtractASN(t *testing.T) {
 	cases := map[string]string{
 		"Routed globally by AS13335/Cloudflare": "AS13335",
 		"AS15169 is Google's ASN":               "AS15169",
-		"no number here":                         "",
-		"AS":                                     "",
-		"":                                       "",
+		"no number here":                        "",
+		"AS":                                    "",
+		"":                                      "",
 	}
 	for in, want := range cases {
 		if got := extractASN(in); got != want {

@@ -20,14 +20,14 @@ func TestBuild_WHOIS_HosteverLike(t *testing.T) {
 		QueriedAt: time.Date(2026, 6, 28, 10, 0, 0, 0, time.UTC),
 		Parsed: &whoisparser.WhoisInfo{
 			Domain: &whoisparser.Domain{
-				Name:            "HOSTEVER",
-				Extension:       "COM",
-				Status:          []string{"clientTransferProhibited"},
-				NameServers:     []string{"miles.ns.cloudflare.com", "zita.ns.cloudflare.com"},
-				CreatedDate:     "2007-02-06T08:27:03Z",
+				Name:              "HOSTEVER",
+				Extension:         "COM",
+				Status:            []string{"clientTransferProhibited"},
+				NameServers:       []string{"miles.ns.cloudflare.com", "zita.ns.cloudflare.com"},
+				CreatedDate:       "2007-02-06T08:27:03Z",
 				CreatedDateInTime: &created,
-				ExpirationDate:  "2035-01-18T08:07:30Z",
-				UpdatedDate:     "2026-05-02T17:32:37Z",
+				ExpirationDate:    "2035-01-18T08:07:30Z",
+				UpdatedDate:       "2026-05-02T17:32:37Z",
 			},
 			Registrar: &whoisparser.Contact{Name: "Purple IT Ltd"},
 			Registrant: &whoisparser.Contact{
@@ -288,14 +288,14 @@ func TestFormatAge(t *testing.T) {
 
 func TestSiteView(t *testing.T) {
 	cases := map[string]string{
-		"hostever.com":         "https://image.thum.io/get/width/300/crop/600/hostever.com",
-		"sub.example.com":      "https://image.thum.io/get/width/300/crop/600/sub.example.com",
-		"example.io":           "https://image.thum.io/get/width/300/crop/600/example.io",
-		"1.1.1.1":              "",
-		"2001:dc7::1":          "",
-		"AS15169":              "",
-		"":                     "",
-		"notadomain":           "",
+		"hostever.com":    "https://image.thum.io/get/width/300/crop/600/hostever.com",
+		"sub.example.com": "https://image.thum.io/get/width/300/crop/600/sub.example.com",
+		"example.io":      "https://image.thum.io/get/width/300/crop/600/example.io",
+		"1.1.1.1":         "",
+		"2001:dc7::1":     "",
+		"AS15169":         "",
+		"":                "",
+		"notadomain":      "",
 	}
 	for in, want := range cases {
 		t.Run(in, func(t *testing.T) {

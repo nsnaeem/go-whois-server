@@ -280,7 +280,7 @@ type Handlers struct {
 	Allow             *iprange.Set // nil = no restriction
 	ReloadMinInterval time.Duration
 
-	reloadMu       sync.Mutex
+	reloadMu        sync.Mutex
 	lastReloadByKey map[string]time.Time
 }
 

@@ -103,10 +103,10 @@ func TestParseIP_Empty(t *testing.T) {
 
 func TestExtractCIDR_IPv4Range(t *testing.T) {
 	cases := map[string]string{
-		"1.1.1.0 - 1.1.1.255":   "1.1.1.0/24",
-		"10.0.0.0 - 10.0.0.1":   "10.0.0.0/31",
-		"10.0.0.0 - 10.0.0.255": "10.0.0.0/24",
-		"10.0.0.5 - 10.0.0.5":   "10.0.0.5/32",
+		"1.1.1.0 - 1.1.1.255":     "1.1.1.0/24",
+		"10.0.0.0 - 10.0.0.1":     "10.0.0.0/31",
+		"10.0.0.0 - 10.0.0.255":   "10.0.0.0/24",
+		"10.0.0.5 - 10.0.0.5":     "10.0.0.5/32",
 		"192.0.2.0 - 192.0.2.127": "192.0.2.0/25",
 	}
 	for in, want := range cases {
@@ -127,7 +127,7 @@ func TestExtractCIDR_AlreadyCIDR(t *testing.T) {
 
 func TestNormaliseASN(t *testing.T) {
 	cases := map[string]string{
-		"15169":  "AS15169",
+		"15169":   "AS15169",
 		"AS15169": "AS15169",
 		"as15169": "AS15169",
 		"":        "",
