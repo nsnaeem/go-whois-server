@@ -12,11 +12,40 @@ Restart=always
 RestartSec=5s
 EnvironmentFile=-/opt/whois-server/.env
 
-# Security sandbox & Hardening
-ProtectSystem=full
-ProtectHome=true
-NoNewPrivileges=true
 LimitNOFILE=65535
+UMask=0077
+
+# Sandbox. The service only reads its binary and .env, keeps its cache in
+# memory and logs to the journal, so it needs no writable paths and no
+# capabilities. Check with: systemd-analyze security whois-server
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateUsers=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+# Listening on a port below 1024 would need CAP_NET_BIND_SERVICE here and
+# in AmbientCapabilities; the default port (8090) does not.
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RemoveIPC=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target
