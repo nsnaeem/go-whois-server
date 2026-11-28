@@ -1418,3 +1418,26 @@ func TestReloadCache_FailureReleasesCooldown(t *testing.T) {
 		t.Fatalf("reload after success: status %d, want 429", rec.Code)
 	}
 }
+
+// A client hanging up is routine; it should not produce warning logs.
+// An upstream timeout still should.
+func TestHandleLookupErr_CancelVsTimeoutLogging(t *testing.T) {
+	for _, tc := range []struct {
+		err      error
+		wantLogs bool
+	}{
+		{context.Canceled, false},
+		{context.DeadlineExceeded, true},
+	} {
+		var buf strings.Builder
+		h := &Handlers{Logger: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))}
+		rec := httptest.NewRecorder()
+		h.handleLookupErr(rec, "example.com", tc.err)
+		if rec.Code != http.StatusGatewayTimeout {
+			t.Errorf("%v: status %d, want 504", tc.err, rec.Code)
+		}
+		if got := buf.Len() > 0; got != tc.wantLogs {
+			t.Errorf("%v: logged at info+ = %v, want %v (%q)", tc.err, got, tc.wantLogs, buf.String())
+		}
+	}
+}

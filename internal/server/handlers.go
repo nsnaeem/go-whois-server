@@ -648,8 +648,12 @@ func (h *Handlers) writeRaw(w http.ResponseWriter, raw string) {
 
 func (h *Handlers) handleLookupErr(w http.ResponseWriter, target string, err error) {
 	switch {
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		h.Logger.Warn("whois lookup canceled", "target", target, "err", err)
+	case errors.Is(err, context.Canceled):
+		// Usually the client disconnected; nobody will read the response.
+		h.Logger.Debug("whois lookup canceled", "target", target, "err", err)
+		writeError(w, http.StatusGatewayTimeout, "upstream lookup timed out")
+	case errors.Is(err, context.DeadlineExceeded):
+		h.Logger.Warn("whois lookup timed out", "target", target, "err", err)
 		writeError(w, http.StatusGatewayTimeout, "upstream lookup timed out")
 	case whoispkg.IsNotFound(err):
 		writeError(w, http.StatusNotFound, "not found")
