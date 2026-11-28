@@ -113,11 +113,54 @@ func Parse(raw string) (*whoisparser.WhoisInfo, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, fmt.Errorf("whois: empty response from server")
 	}
+	if opensWithNotFound(raw) {
+		return nil, whoisparser.ErrNotFoundDomain
+	}
 	info, err := whoisparser.Parse(raw)
 	if err != nil {
 		return nil, err
 	}
 	return &info, nil
+}
+
+// notFoundOpenings are how registries start a "no such domain" reply.
+var notFoundOpenings = []string{
+	"no match for",
+	"no match",
+	"not found",
+	"domain not found",
+	"no entries found",
+	"no data found",
+	"no matching record",
+	"no object found",
+	"the queried object does not exist",
+	"object does not exist",
+	"error:101: no entries found",
+}
+
+// opensWithNotFound reports whether the first lines of a reply say the
+// domain does not exist. whois-parser misses some of these: it takes the
+// word "domain" inside a quoted name ("No match for "MYDOMAIN.COM".") for
+// a field label, parses a bogus name and skips its own not-found check.
+// Only the opening lines are checked, so a registered name that merely
+// contains "notfound" is not affected.
+func opensWithNotFound(raw string) bool {
+	seen := 0
+	for line := range strings.SplitSeq(raw, "\n") {
+		line = strings.ToLower(strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "%#")))
+		if line == "" {
+			continue
+		}
+		for _, p := range notFoundOpenings {
+			if strings.HasPrefix(line, p) {
+				return true
+			}
+		}
+		if seen++; seen >= 3 {
+			return false
+		}
+	}
+	return false
 }
 
 // IsNotFound reports whether err corresponds to an upstream "domain not found"
