@@ -19,6 +19,9 @@ go build -o go-whois-server .
 ./go-whois-server -addr :8080
 ```
 
+To run it as a systemd service on a VPS, and deploy with GitHub Actions or
+`deploy/deploy.sh`, see [deploy/README.md](deploy/README.md).
+
 ### Configuration
 
 All settings can be set via flags or matching environment variables.
@@ -363,6 +366,8 @@ is required.
 │       ├── handlers.go           # HTTP handlers + LookupService (WHOIS↔RDAP fallback)
 │       ├── clientip.go           # client address (honours -trusted-proxies)
 │       └── ratelimit.go          # optional per-client token bucket (-rate-limit)
+├── deploy/                       # systemd unit, server setup + manual deploy scripts
+├── .github/workflows/deploy.yml  # CI: test, build, deploy on push to main
 └── README.md
 ```
 
