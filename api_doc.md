@@ -390,6 +390,10 @@ The server supports both flags and environment variables. It auto-loads local `.
 | `-reload-min-interval` | `WHOIS_RELOAD_MIN_INTERVAL` | `30m` | Per-domain reload cooldown |
 | `-allow` | `WHOIS_ALLOW` | empty | IP/CIDR allow-list for protected routes |
 | `-disable-cache` | n/a | `false` | Disable in-memory cache |
+| `-cache-max-entries` | `WHOIS_CACHE_MAX_ENTRIES` | `10000` | Max cached results (`0` = unbounded) |
+| `-rate-limit` | `WHOIS_RATE_LIMIT` | `0` (off) | Per-client requests/minute; excess gets `429` + `Retry-After` |
+| `-rate-burst` | `WHOIS_RATE_BURST` | `10` | Burst size for `-rate-limit` |
+| `-trusted-proxies` | `WHOIS_TRUSTED_PROXIES` | empty | Proxies whose `X-Forwarded-For` is trusted for allow-list/rate limit |
 
 ### Example .env
 

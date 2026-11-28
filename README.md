@@ -33,6 +33,10 @@ flags. Existing process environment variables still take precedence.
 | `-reload-min-interval` | `WHOIS_RELOAD_MIN_INTERVAL` | `30m` | Minimum interval between forced reloads per domain |
 | `-allow` | `WHOIS_ALLOW` | _(empty)_ | Comma-separated allow-list of IPs / CIDRs for `/whois` (see [Access control](#access-control)) |
 | `-disable-cache` | _(flag only)_ | `false` | Disable the in-memory cache |
+| `-cache-max-entries` | `WHOIS_CACHE_MAX_ENTRIES` | `10000` | Maximum cached results; one arbitrary entry is evicted when full (`0` = unbounded) |
+| `-rate-limit` | `WHOIS_RATE_LIMIT` | `0` (off) | Per-client requests per minute on `/whois*` and `/cache/reload` |
+| `-rate-burst` | `WHOIS_RATE_BURST` | `10` | Per-client burst size for `-rate-limit` |
+| `-trusted-proxies` | `WHOIS_TRUSTED_PROXIES` | _(empty)_ | IPs / CIDRs of reverse proxies whose `X-Forwarded-For` is trusted |
 
 Example `.env`:
 
@@ -305,6 +309,25 @@ Rules:
 - IPv4-mapped IPv6 addresses (e.g. `::ffff:127.0.0.1` from a dual-stack listener) are normalised so a plain `127.0.0.1` entry still matches.
 
 A denied request returns `403 Forbidden` with `{"error": "forbidden"}`.
+
+
+### Rate limiting and reverse proxies
+
+`-rate-limit N` allows each client N requests per minute (bursts up to
+`-rate-burst`) on the lookup and reload routes; excess requests get
+`429` with a `Retry-After` header. IPv6 clients are grouped by `/64`.
+`/healthz` is never limited.
+
+By default the client is the TCP peer address. Behind nginx or another
+proxy that means every request appears to come from the proxy, so the
+allow-list and rate limiter would treat all users as one client. Set
+`-trusted-proxies` to the proxy's address(es); for requests from those
+peers the client is taken from `X-Forwarded-For`, read right-to-left,
+skipping trusted hops. Entries a client adds itself are ignored.
+
+```bash
+./go-whois-server -trusted-proxies 127.0.0.1 -rate-limit 60 -allow 203.0.113.0/24
+```
 
 ## Development
 

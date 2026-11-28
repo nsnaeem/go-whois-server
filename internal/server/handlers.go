@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -297,22 +296,66 @@ func shouldFallbackToRDAP(err error) bool {
 }
 
 type Handlers struct {
-	Service           LookupService
-	Logger            *slog.Logger
-	Allow             *iprange.Set // nil = no restriction
+	Service LookupService
+	Logger  *slog.Logger
+	Allow   *iprange.Set // nil = no restriction
+	// TrustedProxies lists reverse proxies whose X-Forwarded-For header
+	// is believed. nil = use the TCP peer address only.
+	TrustedProxies    *iprange.Set
 	ReloadMinInterval time.Duration
+
+	// RateLimitPerMinute is the sustained per-client request rate for
+	// lookup and reload routes; 0 disables rate limiting. RateLimitBurst
+	// is the bucket size (minimum 1).
+	RateLimitPerMinute int
+	RateLimitBurst     int
+
+	limiter *rateLimiter
+	now     func() time.Time // injectable for tests
 
 	reloadMu        sync.Mutex
 	lastReloadByKey map[string]time.Time
+	lastReloadPrune time.Time
 }
 
 func (h *Handlers) Routes(mux *http.ServeMux) {
+	if h.RateLimitPerMinute > 0 {
+		h.limiter = newRateLimiter(h.RateLimitPerMinute, h.RateLimitBurst)
+	}
 	mux.HandleFunc("GET /healthz", h.Health)
-	mux.Handle("GET /whois/domain/{domain}", h.allowlist(http.HandlerFunc(h.Domain)))
-	mux.Handle("GET /whois/ip/{ip}", h.allowlist(http.HandlerFunc(h.IP)))
-	mux.Handle("GET /whois/as/{as}", h.allowlist(http.HandlerFunc(h.ASN)))
-	mux.Handle("GET /whois", h.allowlist(http.HandlerFunc(h.LegacyDispatch)))
-	mux.Handle("POST /cache/reload", h.allowlist(http.HandlerFunc(h.ReloadCache)))
+	mux.Handle("GET /whois/domain/{domain}", h.protect(h.Domain))
+	mux.Handle("GET /whois/ip/{ip}", h.protect(h.IP))
+	mux.Handle("GET /whois/as/{as}", h.protect(h.ASN))
+	mux.Handle("GET /whois", h.protect(h.LegacyDispatch))
+	mux.Handle("POST /cache/reload", h.protect(h.ReloadCache))
+}
+
+// protect applies the allow-list and then the rate limiter.
+func (h *Handlers) protect(fn http.HandlerFunc) http.Handler {
+	return h.allowlist(h.rateLimit(fn))
+}
+
+func (h *Handlers) rateLimit(next http.Handler) http.Handler {
+	if h.limiter == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		addr, ok := h.clientAddr(r)
+		if !ok {
+			writeError(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		if ok, wait := h.limiter.allow(addr); !ok {
+			retryAfter := max(1, int(wait.Round(time.Second)/time.Second))
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{
+				"error":               "rate limit exceeded",
+				"retry_after_seconds": retryAfter,
+			})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (h *Handlers) allowlist(next http.Handler) http.Handler {
@@ -320,9 +363,9 @@ func (h *Handlers) allowlist(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ap, err := netip.ParseAddrPort(r.RemoteAddr)
-		if err != nil || !h.Allow.Allow(ap.Addr()) {
-			h.Logger.Info("whois denied by allow-list", "remote", r.RemoteAddr)
+		addr, ok := h.clientAddr(r)
+		if !ok || !h.Allow.Allow(addr) {
+			h.Logger.Info("whois denied by allow-list", "remote", r.RemoteAddr, "client", addr)
 			writeError(w, http.StatusForbidden, "forbidden")
 			return
 		}
@@ -460,10 +503,22 @@ func (h *Handlers) checkAndReserveReload(key string) (bool, time.Duration) {
 		return true, 0
 	}
 	now := time.Now()
+	if h.now != nil {
+		now = h.now()
+	}
 	h.reloadMu.Lock()
 	defer h.reloadMu.Unlock()
 	if h.lastReloadByKey == nil {
 		h.lastReloadByKey = make(map[string]time.Time)
+	}
+	// Drop expired cooldowns so the map doesn't grow without bound.
+	if now.Sub(h.lastReloadPrune) >= time.Minute {
+		for k, last := range h.lastReloadByKey {
+			if now.Sub(last) >= h.ReloadMinInterval {
+				delete(h.lastReloadByKey, k)
+			}
+		}
+		h.lastReloadPrune = now
 	}
 	if last, ok := h.lastReloadByKey[key]; ok {
 		if elapsed := now.Sub(last); elapsed < h.ReloadMinInterval {
