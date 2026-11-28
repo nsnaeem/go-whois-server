@@ -78,11 +78,33 @@ func NewLookupService(looker whoispkg.Looker, rdapLooker rdappkg.Looker, c *cach
 }
 
 func (s *whoisService) Lookup(ctx context.Context, target string, wantParsed bool) (*CachedResult, bool, error) {
-	return s.lookupWithKey(ctx, "domain:"+normaliseKey(target), target, wantParsed,
+	key := "domain:" + normaliseKey(target)
+	res, fromCache, err := s.lookupWithKey(ctx, key, target, wantParsed,
 		func(ctx context.Context) (*CachedResult, error) {
 			return s.lookupDomain(ctx, target, wantParsed)
 		},
 	)
+	if err != nil || !wantParsed || !fromCache {
+		return res, fromCache, err
+	}
+	// A raw-mode request may have filled the cache without parsing.
+	// Parse now so parsed-mode callers still get structured fields.
+	if res.Source == view.SourceWHOIS && res.Parsed == nil && strings.TrimSpace(res.Raw) != "" {
+		parsed, perr := whoispkg.Parse(res.Raw)
+		if perr != nil {
+			if whoispkg.IsNotFound(perr) {
+				return nil, false, perr
+			}
+			return res, fromCache, nil // best-effort, same as lookupWHOIS
+		}
+		upgraded := *res // copy: the cached pointer may be shared
+		upgraded.Parsed = parsed
+		if s.cache != nil {
+			s.cache.Set(key, &upgraded)
+		}
+		return &upgraded, fromCache, nil
+	}
+	return res, fromCache, nil
 }
 
 func (s *whoisService) LookupIP(ctx context.Context, target string, wantParsed bool) (*CachedResult, bool, error) {

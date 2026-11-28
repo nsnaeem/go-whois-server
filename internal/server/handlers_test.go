@@ -596,6 +596,46 @@ Name Server: A.IANA-SERVERS.NET
 	}
 }
 
+// TestWhoisService_RawThenParsed verifies that a raw-mode lookup that
+// fills the cache doesn't leave later parsed-mode callers without
+// parsed fields.
+func TestWhoisService_RawThenParsed(t *testing.T) {
+	fl := &fakeWhoisLooker{respond: func(context.Context, string) (string, error) {
+		return `Domain Name: EXAMPLE.COM
+Registrar: RESERVED-Internet Assigned Numbers Authority
+Name Server: A.IANA-SERVERS.NET
+`, nil
+	}}
+	resultCache := cache.New[string, *CachedResult](time.Minute)
+	defer resultCache.Stop()
+	svc := NewLookupService(fl, nil, resultCache, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	raw, _, err := svc.Lookup(context.Background(), "example.com", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw.Parsed != nil {
+		t.Fatalf("raw-mode lookup parsed the response; want Parsed nil")
+	}
+
+	res, fromCache, err := svc.Lookup(context.Background(), "example.com", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fromCache {
+		t.Error("fromCache = false, want true")
+	}
+	if res.Parsed == nil || res.Parsed.Domain == nil {
+		t.Fatalf("Parsed = %+v after raw-mode cache fill, want parsed domain", res.Parsed)
+	}
+	if got := fl.calls.Load(); got != 1 {
+		t.Errorf("looker called %d times, want 1", got)
+	}
+	if raw.Parsed != nil {
+		t.Error("cached value shared with the earlier caller was mutated")
+	}
+}
+
 func TestWhoisService_PropagatesNotFound(t *testing.T) {
 	fl := &fakeWhoisLooker{respond: func(context.Context, string) (string, error) {
 		return "", whoisparser.ErrNotFoundDomain
