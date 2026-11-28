@@ -341,6 +341,18 @@ skipping trusted hops. Entries a client adds itself are ignored.
 ./go-whois-server -trusted-proxies 127.0.0.1 -rate-limit 60 -allow 203.0.113.0/24
 ```
 
+### Outbound connections
+
+Registry records decide where lookups go next: WHOIS referrals
+(`Registrar WHOIS Server:`, `ReferralServer:`) and RDAP redirects. To
+stop a hostile record from pointing the server at its own network, all
+WHOIS, RDAP and bootstrap connections go to public addresses only.
+Loopback, private, link-local, CGNAT and reserved ranges are refused,
+including cloud metadata at `169.254.169.254`. The check runs on the
+resolved address at connect time, so host names that resolve inward are
+refused too. A refused referral is skipped and the registry's own record
+is still returned. Replies are capped at 1 MB for WHOIS and 4 MB for RDAP.
+
 ## Development
 
 ```bash
@@ -361,6 +373,7 @@ is required.
 ├── internal/
 │   ├── cache/ttl.go              # generic TTL cache: entry cap, shared concurrent misses
 │   ├── whois/client.go           # likexian/whois wrapper with context support
+│   ├── netguard/                 # outbound guard: public addresses only, reply size caps
 │   ├── rdap/rdap.go              # openrdap/rdap wrapper: domain + IP + ASN queries
 │   ├── whoisparse/               # regex fallback for IP/ASN WHOIS text
 │   ├── dnslookup/                # forward (A/AAAA) + reverse (PTR) DNS lookups

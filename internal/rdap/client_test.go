@@ -39,7 +39,7 @@ func newTestClient(t *testing.T, srv *httptest.Server, timeout time.Duration) *C
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newClient(timeout, &bootstrap.Client{BaseURL: base})
+	return newClient(timeout, &bootstrap.Client{BaseURL: base}, nil)
 }
 
 // TestClient_ConcurrentLookups is meant to be run with -race: a single

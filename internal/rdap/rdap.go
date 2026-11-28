@@ -20,6 +20,8 @@ import (
 
 	"github.com/openrdap/rdap"
 	"github.com/openrdap/rdap/bootstrap"
+
+	"go-whois-server/internal/netguard"
 )
 
 // Looker is the minimal client interface used by the HTTP handler.
@@ -54,15 +56,30 @@ type Client struct {
 
 // New returns a Client that will time out upstream calls after `timeout`.
 // A zero or negative timeout is replaced with 10s.
+//
+// Requests, redirects and bootstrap fetches go to public addresses only,
+// and response bodies are capped at MaxResponseBytes.
 func New(timeout time.Duration) *Client {
-	return newClient(timeout, &bootstrap.Client{})
-}
-
-func newClient(timeout time.Duration, boot *bootstrap.Client) *Client {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	httpClient := &http.Client{Timeout: timeout}
+	hc := netguard.NewHTTPClient(timeout, MaxResponseBytes)
+	return newClient(timeout, &bootstrap.Client{HTTP: hc}, hc)
+}
+
+// MaxResponseBytes caps one RDAP or bootstrap response. Large IP networks
+// with many entities run to a few hundred KB.
+const MaxResponseBytes = 4 << 20
+
+// newClient builds a Client; a nil httpClient means a plain client (tests
+// use it to reach httptest servers on loopback).
+func newClient(timeout time.Duration, boot *bootstrap.Client, httpClient *http.Client) *Client {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: timeout}
+	}
 	if boot.HTTP == nil {
 		boot.HTTP = httpClient
 	}

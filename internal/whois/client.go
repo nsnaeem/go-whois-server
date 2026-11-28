@@ -16,7 +16,13 @@ import (
 
 	whoislib "github.com/likexian/whois"
 	whoisparser "github.com/likexian/whois-parser"
+
+	"go-whois-server/internal/netguard"
 )
+
+// MaxReplyBytes caps one WHOIS reply. Real records are a few KB; a server
+// that streams more is broken or hostile.
+const MaxReplyBytes = 1 << 20
 
 // Looker is the minimal client interface used by the HTTP handler.
 // It exists so tests can stub the upstream call without touching the network.
@@ -30,13 +36,14 @@ type Client struct {
 }
 
 // New returns a Client that will time out upstream calls after `timeout`.
-// A zero or negative timeout is replaced with 10s.
+// A zero or negative timeout is replaced with 10s. Referrals are followed
+// to public addresses only, and replies are capped at MaxReplyBytes.
 func New(timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
 	return &Client{
-		c: whoislib.NewClient().SetTimeout(timeout),
+		c: whoislib.NewClient().SetDialer(netguard.NewDialer(timeout, MaxReplyBytes)).SetTimeout(timeout),
 	}
 }
 
