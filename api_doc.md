@@ -26,6 +26,7 @@ It is intended for frontend and backend integrators.
 2. Caching:
 - Successful lookups are cached in-memory by normalized target key.
 - Cache TTL controlled by `WHOIS_CACHE_TTL` (default `15m`, often set to `24h`).
+- At most `WHOIS_CACHE_MAX_ENTRIES` results are kept (default `10000`).
 
 3. Source field:
 - `source` in response is one of:
@@ -37,9 +38,13 @@ It is intended for frontend and backend integrators.
 ```json
 { "error": "message" }
 ```
-- 429 cooldown response includes one extra field:
+- 429 responses include one extra field:
 ```json
 { "error": "reload is on cooldown", "retry_after_seconds": 123 }
+```
+  or, when `WHOIS_RATE_LIMIT` is enabled:
+```json
+{ "error": "rate limit exceeded", "retry_after_seconds": 9 }
 ```
 
 ## Endpoints
@@ -99,22 +104,27 @@ Returns plain text raw upstream payload.
 { "error": "could not classify target as domain, IP, or ASN" }
 ```
 
-5. 403
+5. 400 (target contains whitespace or control characters, e.g. `%0D%0A`)
+```json
+{ "error": "whois: target contains whitespace or control characters" }
+```
+
+6. 403
 ```json
 { "error": "forbidden" }
 ```
 
-6. 404
+7. 404
 ```json
 { "error": "not found" }
 ```
 
-7. 502
+8. 502
 ```json
 { "error": "upstream lookup failed" }
 ```
 
-8. 504
+9. 504
 ```json
 { "error": "upstream lookup timed out" }
 ```
@@ -306,6 +316,7 @@ Forces fresh upstream fetch for a domain and writes the new value into cache.
 
 3. Rate-limit response:
 - If called too soon, returns 429 and `Retry-After` header.
+- A reload that fails upstream (4xx/5xx) does not start the cooldown.
 
 ### Success: 200
 ```json
@@ -356,7 +367,7 @@ Body:
 | 400 | Request validation error |
 | 403 | Blocked by allow-list |
 | 404 | Upstream confirmed target not found |
-| 429 | Reload cooldown active |
+| 429 | Reload cooldown active, or per-client rate limit exceeded (if enabled) |
 | 502 | Upstream lookup failed |
 | 504 | Upstream timeout/cancel |
 
@@ -375,8 +386,11 @@ Body:
 - Avoid calling `response.json()` in raw mode.
 
 4. Allow-list and proxies:
-- Server matches `r.RemoteAddr` only.
-- If behind proxy/load balancer, enforce IP restrictions at proxy layer.
+- By default the server matches `r.RemoteAddr` only and ignores `X-Forwarded-For`.
+- Behind a proxy/load balancer, set `WHOIS_TRUSTED_PROXIES` to its address(es) so the
+  allow-list sees the real client from `X-Forwarded-For`, or enforce IP restrictions at the proxy.
+- If the PHP frontend is the only caller, allow-listing the PHP server's IP is enough;
+  no proxy setting is needed.
 
 ## Configuration Reference
 

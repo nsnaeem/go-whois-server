@@ -67,6 +67,7 @@ immediately, instead of waiting for `cache-ttl` expiry.
 - Supports domain targets only.
 - Enforces a per-domain cooldown using `-reload-min-interval` (default `30m`).
 - Returns `429` with `Retry-After` when called too soon for the same domain.
+- A reload that fails upstream does not start the cooldown, so it can be retried right away.
 
 ```bash
 $ curl -s -X POST 'http://localhost:8080/cache/reload?domain=example.com' | jq
@@ -175,7 +176,7 @@ Field notes:
 - **`ip`** — the query target echoed back.
 - **`decimal`** — IPv4 only, formatted as a uint32 decimal string (`1.1.1.1` → `16843009`). Empty for IPv6.
 - **`hostname`** — derived: reverse-DNS PTR lookup, capped at 2s. Empty when no PTR record exists.
-- **`route`** — RDAP `StartAddress`/`EndAddress` collapsed to a CIDR. IPv6 ranges that aren't already a CIDR fall back to the raw `lo - hi` form.
+- **`route`** — RDAP `StartAddress`/`EndAddress` collapsed to a CIDR (a single address gets `/32` or `/128`). IPv4 ranges that aren't exactly one CIDR block, and IPv6 ranges that aren't already a CIDR, fall back to the raw `lo - hi` form.
 - **`asn`** — extracted from RDAP `remarks[*].description` (some registries put the origin AS in a free-text remark like `"Routed globally by AS13335/Cloudflare"`).
 - **`isp`** / **`organization`** — pulled from RDAP entities (`registrant` role → organization, others → ISP).
 
@@ -229,10 +230,10 @@ $ curl -s 'http://localhost:8080/whois?domain=iana.info&format=raw'
 | Code | Meaning |
 |---|---|
 | `200` | OK — body has raw text, parsed view (WHOIS) or rdap object, `source`, `cached`, and `queried_at` |
-| `400` | Missing/empty `domain`, or target over 253 characters |
+| `400` | Missing/empty `domain`, target over 253 characters, or target containing whitespace/control characters |
 | `403` | Client IP not in the `-allow` list (only when allow-list is configured) |
 | `404` | Both WHOIS and RDAP confirm the domain is not registered |
-| `429` | Reload request is on cooldown (`POST /cache/reload`) |
+| `429` | Reload request is on cooldown (`POST /cache/reload`), or the per-client rate limit was exceeded (only when `-rate-limit` is set) |
 | `502` | Upstream transport failure (network error, no server found, etc.) |
 | `504` | Upstream lookup timed out or client disconnected |
 
@@ -242,6 +243,10 @@ Successful lookups are cached in-process for `cache-ttl` (default 15 minutes)
 keyed by the trimmed, lowercased target. The response includes a `"cached": true|false`
 field so callers can tell when a result was served from cache. RDAP and WHOIS
 results share the same cache.
+
+The cache holds at most `-cache-max-entries` results (default 10000); when it is
+full, adding a new target evicts one arbitrary entry. Concurrent requests for the
+same uncached target share a single upstream lookup.
 
 ## Any TLD?
 
@@ -305,7 +310,7 @@ Rules:
 - Tokens may be exact IPs (`1.2.3.4`, `::1`) or CIDR blocks (`10.0.0.0/8`, `2001:db8::/32`).
 - Whitespace around tokens is trimmed; empty tokens are skipped.
 - **Misconfig fails fast**: an invalid IP or CIDR causes the server to exit on startup rather than silently allowing everything.
-- The source of truth is `r.RemoteAddr` — the server does not honour `X-Forwarded-For` or any other proxy header, so if you sit behind nginx/Caddy/Cloudflare you must terminate the allow-list at the proxy.
+- By default the source of truth is `r.RemoteAddr`; `X-Forwarded-For` is ignored. Behind nginx/Caddy/Cloudflare, either set `-trusted-proxies` (see [Rate limiting and reverse proxies](#rate-limiting-and-reverse-proxies)) or enforce the allow-list at the proxy.
 - IPv4-mapped IPv6 addresses (e.g. `::ffff:127.0.0.1` from a dual-stack listener) are normalised so a plain `127.0.0.1` entry still matches.
 
 A denied request returns `403 Forbidden` with `{"error": "forbidden"}`.
@@ -344,16 +349,20 @@ is required.
 ```
 .
 ├── go.mod
-├── main.go                       # entrypoint, flags, graceful shutdown
+├── main.go                       # entrypoint
+├── cmd/serve.go                  # flags, .env loading, graceful shutdown
 ├── internal/
-│   ├── cache/ttl.go              # generic TTL cache (sync.RWMutex)
+│   ├── cache/ttl.go              # generic TTL cache: entry cap, shared concurrent misses
 │   ├── whois/client.go           # likexian/whois wrapper with context support
 │   ├── rdap/rdap.go              # openrdap/rdap wrapper: domain + IP + ASN queries
-│   ├── whoisparse/whoisparse.go  # regex fallback for IP/ASN WHOIS text
+│   ├── whoisparse/               # regex fallback for IP/ASN WHOIS text
 │   ├── dnslookup/                # forward (A/AAAA) + reverse (PTR) DNS lookups
-│   ├── iprange/iprange.go        # -allow flag parser and matcher
+│   ├── iprange/iprange.go        # -allow / -trusted-proxies parser and matcher
 │   ├── view/                     # CachedResult → flat JSON view (domain / IP / ASN)
-│   └── server/handlers.go        # HTTP handlers + LookupService (WHOIS↔RDAP fallback)
+│   └── server/
+│       ├── handlers.go           # HTTP handlers + LookupService (WHOIS↔RDAP fallback)
+│       ├── clientip.go           # client address (honours -trusted-proxies)
+│       └── ratelimit.go          # optional per-client token bucket (-rate-limit)
 └── README.md
 ```
 
