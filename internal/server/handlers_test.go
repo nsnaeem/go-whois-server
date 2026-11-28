@@ -772,6 +772,45 @@ func TestValidate(t *testing.T) {
 	if err := whoispkg.Validate("example.com"); err != nil {
 		t.Errorf("Validate(example.com) = %v, want nil", err)
 	}
+	// Control characters and inner whitespace would be written verbatim
+	// to the WHOIS socket (the upstream client sends target+"\r\n").
+	for _, bad := range []string{
+		"example.com\r\nfoo",
+		"example.com\nfoo",
+		"example.com\x00",
+		"exa mple.com",
+		"example.com\tfoo",
+		"example.com\u2028foo",
+	} {
+		if err := whoispkg.Validate(bad); err == nil {
+			t.Errorf("Validate(%q) = nil, want error", bad)
+		}
+	}
+	for _, good := range []string{"münchen.de", "2001:db8::1", "AS15169", " example.com "} {
+		if err := whoispkg.Validate(good); err != nil {
+			t.Errorf("Validate(%q) = %v, want nil", good, err)
+		}
+	}
+}
+
+func TestWhois_RejectsCRLFInjection(t *testing.T) {
+	svc := &fakeService{respond: func(context.Context, string, bool) (*CachedResult, bool, error) {
+		return &CachedResult{Raw: "x", Source: view.SourceWHOIS}, false, nil
+	}}
+	_, mux := newTestHandlers(t, svc)
+	for _, target := range []string{
+		"/whois?domain=example.com%0D%0Aanything",
+		"/whois/domain/example.com%0D%0Aanything",
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400", target, rec.Code)
+		}
+	}
+	if got := svc.calls.Load(); got != 0 {
+		t.Errorf("service called %d times, want 0", got)
+	}
 }
 
 // ---- Allow-list middleware tests ----

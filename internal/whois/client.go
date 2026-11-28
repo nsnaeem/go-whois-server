@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	whoislib "github.com/likexian/whois"
 	whoisparser "github.com/likexian/whois-parser"
@@ -82,8 +83,20 @@ func Validate(target string) error {
 	if len(target) > 253 {
 		return ErrTooLong
 	}
+	// The upstream client writes target+"\r\n" straight to the WHOIS
+	// socket, so CR/LF (or any control/space character) would let a
+	// caller inject extra query lines.
+	for _, r := range strings.TrimSpace(target) {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return ErrInvalidChar
+		}
+	}
 	return nil
 }
+
+// ErrInvalidChar is returned when the target contains whitespace or
+// control characters.
+var ErrInvalidChar = errors.New("whois: target contains whitespace or control characters")
 
 // Parse converts raw WHOIS text to a structured WhoisInfo.
 //
