@@ -182,3 +182,24 @@ func TestIPCIDR_SingleAddress(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+func TestRangeToCIDR_NonAligned(t *testing.T) {
+	cases := []struct{ lo, hi, want string }{
+		{"1.1.1.0", "1.1.2.255", "1.1.1.0 - 1.1.2.255"}, // spans two /24s, not one prefix
+		{"10.0.0.5", "10.0.0.6", "10.0.0.5 - 10.0.0.6"},
+		{"10.0.0.0", "10.0.3.255", "10.0.0.0/22"},
+		{"10.0.0.7", "10.0.0.7", "10.0.0.7/32"},
+		{"10.0.3.255", "10.0.0.0", "10.0.0.0/22"}, // reversed input
+	}
+	for _, c := range cases {
+		if got := rangeToCIDR(c.lo, c.hi); got != c.want {
+			t.Errorf("rangeToCIDR(%q, %q) = %q, want %q", c.lo, c.hi, got, c.want)
+		}
+	}
+}
+
+func TestIPCIDR_SingleIPv6(t *testing.T) {
+	n := &rdap.IPNetwork{StartAddress: "2001:db8::1"}
+	if got := ipCIDR(n); got != "2001:db8::1/128" {
+		t.Errorf("ipCIDR = %q, want 2001:db8::1/128", got)
+	}
+}

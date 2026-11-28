@@ -99,6 +99,9 @@ func ipCIDR(n *rdap.IPNetwork) string {
 		return n.StartAddress
 	}
 	if n.EndAddress == "" || n.EndAddress == n.StartAddress {
+		if strings.Contains(n.StartAddress, ":") {
+			return n.StartAddress + "/128"
+		}
 		return n.StartAddress + "/32"
 	}
 	return rangeToCIDR(n.StartAddress, n.EndAddress)
@@ -124,12 +127,22 @@ func rangeToCIDR(lo, hi string) string {
 	}
 	if l > h {
 		l, h = h, l
+		lo, hi = hi, lo
 	}
 	xor := l ^ h
 	prefix := 32
 	for xor > 0 {
 		prefix--
 		xor >>= 1
+	}
+	// Only a real prefix if lo is the network address and hi the last
+	// address of that block; otherwise report the range as-is.
+	hostBits := uint32(1)<<(32-prefix) - 1
+	if prefix == 0 {
+		hostBits = ^uint32(0)
+	}
+	if l&hostBits != 0 || h&hostBits != hostBits {
+		return lo + " - " + hi
 	}
 	return fmt.Sprintf("%s/%d", lo, prefix)
 }
