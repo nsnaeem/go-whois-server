@@ -213,7 +213,7 @@ func fillIPInfoFromRDAP(info *IPInfo, n *rdap.IPNetwork) {
 // Returns "" if none.
 func extractASN(line string) string {
 	for i := 0; i < len(line)-2; i++ {
-		if line[i] == 'A' && line[i+1] == 'S' {
+		if line[i] == 'A' && line[i+1] == 'S' && (i == 0 || !isAlnum(line[i-1])) {
 			j := i + 2
 			for j < len(line) && line[j] >= '0' && line[j] <= '9' {
 				j++
@@ -224,6 +224,10 @@ func extractASN(line string) string {
 		}
 	}
 	return ""
+}
+
+func isAlnum(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
 }
 
 func firstNonEmpty(s ...string) string {

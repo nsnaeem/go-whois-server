@@ -203,3 +203,19 @@ func TestIPCIDR_SingleIPv6(t *testing.T) {
 		t.Errorf("ipCIDR = %q, want 2001:db8::1/128", got)
 	}
 }
+
+func TestExtractASN_WordBoundary(t *testing.T) {
+	cases := map[string]string{
+		"Routed globally by AS13335/Cloudflare": "AS13335",
+		"AS64500":                               "AS64500",
+		"origin (AS64501)":                      "AS64501",
+		"CLASS1 network":                        "",
+		"GAS123 pipeline":                       "",
+		"CLASS1 then AS64502":                   "AS64502",
+	}
+	for in, want := range cases {
+		if got := extractASN(in); got != want {
+			t.Errorf("extractASN(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
